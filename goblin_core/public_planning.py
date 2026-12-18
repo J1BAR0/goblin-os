@@ -19,7 +19,7 @@ from goblin_core.tool_agents import (
 )
 
 OWNER_DISPATCH_MIN_SECONDS = {
-    "baseline_control": 30, "gau": 30, "waybackurls": 30,
+    "baseline_control": 30, "browser": 30, "gau": 30, "waybackurls": 30,
     "rustscan": 35, "ffuf": 40, "subfinder": 40,
     "dnsx": 20, "httpx": 20, "js": 25, "nuclei": 35, "katana": 35,
     "burp": 30, "dalfox": 45, "xssfinder": 30, "ghauri": 60,
@@ -28,7 +28,7 @@ OWNER_DISPATCH_MIN_SECONDS = {
 OWNER_DISPATCH = frozenset(OWNER_DISPATCH_MIN_SECONDS)
 
 PUBLIC_ADAPTER_REQUEST_CAP = {
-    "baseline_control": 2, "gau": 1, "waybackurls": 1,
+    "baseline_control": 2, "browser": 4, "gau": 1, "waybackurls": 1,
     "rustscan": 16, "ffuf": 32, "subfinder": 1,
     "dnsx": 1, "httpx": 1, "js": 3,
     "nuclei": 1, "katana": 1, "vulnx": 1, "burp": 2,
@@ -38,7 +38,7 @@ PUBLIC_ADAPTER_REQUEST_CAP = {
 _PUBLIC_CLI = {
     "rustscan": "discover-once", "ffuf": "discover-once",
     "gau": "history-once", "waybackurls": "history-once",
-    "baseline_control": "baseline-once", "subfinder": "inventory-once",
+    "baseline_control": "baseline-once", "browser": "browser-once", "subfinder": "inventory-once",
     "dnsx": "resolve-once", "httpx": "probe-once",
     "js": "script-once", "nuclei": "nuclei-once",
     "vulnx": "vulnx-once", "katana": "katana-once",
@@ -158,9 +158,16 @@ class PublicToolPlanner:
                 raise ValueError("Owner marked this candidate dead; record a new outcome before planning")
             if experiment.max_requests > config["max_requests_per_cycle"]:
                 raise ValueError("Experiment exceeds the saved per-cycle request budget")
+            root_lanes = {"rustscan", "ffuf", "gau", "waybackurls", "subfinder", "dnsx"}
             for target in experiment.targets:
                 canonical_endpoint(target)
-                if not url_allowed(config, target) or not _same_candidate_path(source, target):
+                saved_root = (
+                    agent in root_lanes and target in config["target_urls"]
+                    and urlsplit(target).path in {"", "/"}
+                    and _same_candidate_path(target, source)
+                )
+                if (not url_allowed(config, target)
+                        or not (_same_candidate_path(source, target) or saved_root)):
                     raise ValueError("Experiment target is outside this candidate and saved scope")
             if agent in {"rustscan", "ffuf", "gau", "waybackurls", "subfinder", "dnsx"}:
                 for target in experiment.targets:
@@ -191,7 +198,7 @@ class PublicToolPlanner:
             if agent == "nuclei" and (
                 experiment.targets != (source,) or experiment.max_requests != 1
             ):
-                raise ValueError("Nuclei passive review needs this candidate URL and one HEAD request")
+                raise ValueError("Nuclei passive review needs this candidate URL and one GET request")
             if agent == "js":
                 if (len(experiment.targets) != 1 or experiment.targets[0] not in config["target_urls"]
                         or experiment.max_requests > 3 or (
@@ -212,6 +219,13 @@ class PublicToolPlanner:
                 PublicBurpHandoff(self.setup.root)._context(
                     candidate_id, result_artifact_id=agent + "-automated",
                 )
+            if agent == "browser":
+                if (experiment.targets != (source,) or experiment.max_requests > 4
+                        or not any("baseline-control" in round_["artifact_ids"]
+                                   for round_ in candidate["validation_rounds"])
+                        or any(item["artifact_id"] == "browser-context"
+                               for item in candidate["artifact_lineage"])):
+                    raise ValueError("Browser needs a saved baseline, one candidate URL, and no prior browser capture")
             if agent == "baseline_control":
                 if (experiment.targets != (source,) or experiment.max_requests != 2
                         or not candidate["validation_rounds"]

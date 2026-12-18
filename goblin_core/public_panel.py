@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from datetime import UTC, datetime
 from html import escape
 import json
 import os
 from pathlib import Path
 import secrets
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
+
+import httpx
+from starlette.concurrency import run_in_threadpool
 
 from goblin_core.artifacts import write_private_json, write_private_text
 from goblin_core.candidate_store import CandidateStore
+from goblin_core.model_router import ModelRouterError
 from goblin_core.public_experiments import PublicExperimentStore
+from goblin_core.public_finding_report import PublicFindingReport
+from goblin_core.public_model_planner import PublicModelPlanner, public_model_agent_options
+from goblin_core.public_operator_terminal import PublicOperatorTerminal
 from goblin_core.mcp_credentials import McpCredentialStore
 from goblin_core.operator_auth import (
     hash_operator_password, new_session_secret, valid_operator_password_hash,
@@ -297,6 +305,8 @@ button:hover{background:#e4ffbb;box-shadow:0 10px 24px rgba(149,225,117,.2)}
   color:#afc3bf;background:rgba(9,21,28,.45);font-size:.71rem;line-height:1.35;overflow-wrap:break-word
 }
 .arcade-steps li:before{content:"0" counter(step);display:block;margin-bottom:8px;color:#6f9d9b;font:800 .62rem ui-monospace,monospace;letter-spacing:.1em}
+.tool-checkpoints{margin-top:18px;padding-top:18px;border-top:1px solid #31543b}
+.tool-checkpoints h3{margin:7px 0 10px;font-size:1.05rem;color:#e6fbd8}
 .arcade-steps li.cleared{border-color:#6b9a75;color:#e0f7d1;background:rgba(112,172,110,.095)}
 .arcade-steps li.cleared:before{color:var(--lime)}
 .arcade-steps li.blocked{border-color:#ad675d;color:#ffd0c6}
@@ -338,6 +348,26 @@ button:hover{background:#e4ffbb;box-shadow:0 10px 24px rgba(149,225,117,.2)}
   .arcade-runner{width:55px;height:69px}
   .arcade-foe{width:34px;height:51px}
 }
+.terminal-surface{border:1px solid #397357;border-radius:16px;background:#07110e;box-shadow:inset 0 0 45px rgba(19,72,41,.2),0 18px 40px rgba(0,0,0,.19);overflow:hidden}
+.terminal-bar{display:flex;align-items:center;gap:8px;padding:13px 17px;border-bottom:1px solid #28513c;background:linear-gradient(90deg,#172c21,#112119);color:#d9f8cc;font:800 .76rem ui-monospace,monospace;letter-spacing:.05em}
+.terminal-dot{width:8px;height:8px;border-radius:50%;background:#8bd67d;box-shadow:0 0 9px #8bd67d}
+.terminal-dot:nth-child(2){background:#e9bf7b;box-shadow:none}
+.terminal-dot:nth-child(3){background:#6ca89b;box-shadow:none;margin-right:9px}
+.terminal-screen{padding:21px;min-height:220px;max-height:650px;overflow:auto}
+.terminal-exchange{padding:0 0 19px;margin:0 0 19px;border-bottom:1px solid #203f30}
+.terminal-exchange:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
+.terminal-prompt{color:#a4e792;font:750 .75rem ui-monospace,monospace;letter-spacing:.04em}
+.terminal-question{color:#f2ffe7;margin:7px 0 12px;font-weight:700;white-space:pre-wrap}
+.terminal-answer{color:#c2d7c8;font:500 .88rem/1.65 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.terminal-compose{margin-top:18px}
+.terminal-compose textarea{min-height:108px}
+.terminal-actions{display:flex;flex-wrap:wrap;gap:10px}
+.terminal-actions button:nth-child(2){background:#1b3228;color:#d8f5d1;border-color:#4a815e;box-shadow:none}
+.audit-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.audit-meta{font:600 .73rem ui-monospace,monospace;color:#9db9a6;overflow-wrap:anywhere}
+.audit-empty{border:1px dashed #42654b;border-radius:10px;padding:16px;color:#aac4ae}
+@media(max-width:700px){.audit-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.audit-metrics{grid-template-columns:minmax(0,1fr)}.terminal-screen{padding:15px}}
 @media(prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   *,*:before,*:after{animation:none!important;transition:none!important}
@@ -347,15 +377,18 @@ button:hover{background:#e4ffbb;box-shadow:0 10px 24px rgba(149,225,117,.2)}
 
 
 _GOBLIN_SPRITE = """
-<svg viewBox='0 0 32 32' shape-rendering='crispEdges' aria-hidden='true'>
-<rect x='3' y='10' width='6' height='5' fill='#285d35'/>
-<rect x='4' y='11' width='4' height='3' fill='#8fdd72'/>
-<rect x='23' y='10' width='6' height='5' fill='#285d35'/>
-<rect x='24' y='11' width='4' height='3' fill='#8fdd72'/>
+<svg viewBox='0 -4 32 36' shape-rendering='crispEdges' aria-hidden='true'>
+<path d='M0 8H2V9H4V10H9V15H5V13H3V11H1Z' fill='#285d35'/>
+<path d='M1 9H3V10H5V11H8V14H5V12H3V11H2Z' fill='#8fdd72'/>
+<path d='M32 8H30V9H28V10H23V15H27V13H29V11H31Z' fill='#285d35'/>
+<path d='M31 9H29V10H27V11H24V14H27V12H29V11H30Z' fill='#8fdd72'/>
 <rect x='8' y='5' width='17' height='16' fill='#235b35'/>
 <rect x='9' y='6' width='15' height='14' fill='#80cf64'/>
 <rect x='10' y='7' width='12' height='3' fill='#a2e77c'/>
-<rect x='11' y='3' width='11' height='3' fill='#28583a'/>
+<path d='M8 7H26V5H22V3H20V1H18V-1H16V-4H14V-1H13V1H12V3H10V5H8Z' fill='#163c2a'/>
+<rect x='8' y='6' width='18' height='2' fill='#2e7140'/>
+<rect x='10' y='6' width='13' height='1' fill='#b7ef83'/>
+<rect x='15' y='2' width='2' height='1' fill='#5ca758'/>
 <rect x='12' y='10' width='3' height='3' fill='#fff4c9'/>
 <rect x='18' y='10' width='3' height='3' fill='#fff4c9'/>
 <rect x='13' y='11' width='1' height='2' fill='#163626'/>
@@ -423,7 +456,7 @@ def _arcade_track(*, state: str, label: str, stage: int) -> str:
     )
 
 
-def _progress_scene(config: dict | None, latest: dict | None, *, fingerprint: str | None) -> str:
+def _progress_scene(config: dict | None, latest: dict | None, *, fingerprint: str | None, runs: list[dict]) -> str:
     """Keep the watch scene moving while retaining persisted milestone labels."""
     if config and latest and latest.get("setup_fingerprint") != fingerprint:
         latest = None
@@ -434,6 +467,10 @@ def _progress_scene(config: dict | None, latest: dict | None, *, fingerprint: st
     signal = bool(
         summary.get("metadata_pending") or summary.get("content_pending")
         or candidate_advanced
+    )
+    tool_running = fingerprint is not None and any(
+        run.get("setup_fingerprint") == fingerprint and run.get("status") == "RUNNING"
+        for run in runs
     )
     milestones = (
         ("Targets set", bool(config)),
@@ -449,86 +486,78 @@ def _progress_scene(config: dict | None, latest: dict | None, *, fingerprint: st
         for index, (label, done) in enumerate(milestones, 1)
     )
     cycle_label = (
+        "Tool running" if tool_running else
         "Watch running" if status == "RUNNING" else
         "Latest watch completed" if status == "COMPLETED" else
         "Latest watch failed" if status in {"FAILED", "INTERRUPTED"} else
         "Waiting for the first watch loop"
     )
-    state = "running" if status == "RUNNING" else (
+    state = "running" if tool_running or status == "RUNNING" else (
         "patrol" if config and status == "COMPLETED" else "idle"
     )
     track_label = (
-        "ACTIVE WATCH" if state == "running" else
-        "SCENE LOOP / LAST WATCH COMPLETE" if state == "patrol" else
+        "ACTIVE TOOL RUN" if tool_running else
+        "ACTIVE WATCH" if status == "RUNNING" else
+        "PATROL / NEXT WATCH SCHEDULED" if state == "patrol" else
         "WATCH PAUSED" if status in {"FAILED", "INTERRUPTED"} else
         "READY FOR FIRST WATCH"
     )
     return (
         "<section class='card arcade-card watch-scene'><div class='arcade-heading'>"
-        f"<div><span class='section-index'>01 / WATCH RUNTIME</span><h2>Goblin loop trail</h2></div><span class='badge'>{escape(cycle_label)}</span></div>"
-        "<p>Goblin strikes each skeleton, then jumps over it as the lane keeps moving.</p>"
+        f"<div><span class='section-index'>01 / OPERATOR RUNTIME</span><h2>Goblin run trail</h2></div><span class='badge'>{escape(cycle_label)}</span></div>"
+        "<p>One Goblin strikes each skeleton, then jumps over it as a recorded loop progresses.</p>"
         f"{_arcade_track(state=state, label=track_label, stage=stage)}"
         f"<ol class='arcade-steps'>{steps}</ol>"
-        "<p class='muted'>Motion is illustrative. Checkpoints show saved watch outcomes and refresh every 15 seconds.</p>"
+        f"{_tool_progress_scene(fingerprint, runs)}"
+        "<p class='muted'>Motion is illustrative. Watch and tool checkpoints show saved outcomes and refresh every 15 seconds.</p>"
         "</section>"
     )
 
 
 def _tool_progress_scene(fingerprint: str | None, runs: list[dict]) -> str:
-    """Show saved tool outcomes without inventing progress."""
-    latest = {}
+    """Add recorded tool checkpoints to the one Goblin scene."""
+    latest: dict[str, dict] = {}
     for run in runs:
         if run.get("setup_fingerprint") == fingerprint and run.get("tool") not in latest:
             latest[run["tool"]] = run
-    discovery = (("rustscan", "RustScan ports"), ("ffuf", "ffuf routes"))
-    archive = (("gau", "GAU archive"), ("waybackurls", "Waybackurls archive"))
-    proof = (
-        ("baseline_control", "Baseline control"),
-        ("burp", "Burp replay"), ("dalfox", "Dalfox XSS"),
-        ("xssfinder", "XSSFinder"), ("ghauri", "Ghauri SQLi"),
-        ("interactsh", "Interactsh OOB"),
+    header = (
+        "<div class='tool-checkpoints'><span class='section-index'>02 / RECORDED TOOL WORK</span>"
+        "<h3>Tool checkpoints</h3>"
     )
-    shown = {tool for tool, _ in (*discovery, *archive, *proof)}
-    other = tuple(
-        (tool, tool.replace("_", " ").title()) for tool in latest if tool not in shown
+    if not latest:
+        return (
+            header
+            + "<p class='audit-empty'>No tool execution recorded for this setup. "
+            "<a href='/audit'>Inspect the run audit</a>.</p></div>"
+        )
+    labels = {
+        "rustscan": "RustScan ports", "ffuf": "ffuf routes",
+        "gau": "GAU archive", "waybackurls": "Waybackurls archive",
+        "baseline_control": "Baseline control", "burp": "Burp replay",
+        "dalfox": "Dalfox XSS", "xssfinder": "XSSFinder",
+        "ghauri": "Ghauri SQLi", "interactsh": "Interactsh OOB",
+    }
+    checkpoints = tuple(reversed(tuple(latest.items())[:4]))
+    steps = "".join(
+        f"<li class='{'cleared' if item['status'] == 'COMPLETED' else 'blocked' if item['status'] in {'FAILED', 'INTERRUPTED'} else 'waiting'}'>"
+        f"{escape(labels.get(tool, tool.replace('_', ' ').title()))} · {escape(str(item['status']).lower())}</li>"
+        for tool, item in checkpoints
     )
-    checkpoints = (
-        (discovery if any(tool in latest for tool, _ in discovery) or not latest else ())
-        + (archive if any(tool in latest for tool, _ in archive) else ())
-        + tuple((tool, label) for tool, label in proof if tool in latest)
-        + other
-    )[-4:]
     recent_target = next(
-        (run["target_url"] for run in runs if run.get("setup_fingerprint") == fingerprint),
+        (run.get("target_url") for run in runs if run.get("setup_fingerprint") == fingerprint),
         None,
     )
-    slots = [round(index * 4 / len(checkpoints)) for index in range(1, len(checkpoints) + 1)]
-    stage = max((
-        slot for slot, (tool, _) in zip(slots, checkpoints, strict=True)
-        if latest.get(tool, {}).get("status") in {"RUNNING", "COMPLETED", "FAILED", "INTERRUPTED"}
-    ), default=0)
-    running = any(run.get("status") == "RUNNING" for run in latest.values())
-    complete = bool(latest) and all(
-        latest.get(tool, {}).get("status") == "COMPLETED" for tool, _ in checkpoints
-    )
-    state = "running" if running else "celebrate" if complete else "idle"
-    track_label = "TOOL RUNNING" if running else "LAST TOOL RUN COMPLETE" if complete else "READY FOR EXPLICIT TOOL RUN"
-    steps = "".join(
-        f"<li class='{'cleared' if latest.get(tool, {}).get('status') == 'COMPLETED' else 'blocked' if latest.get(tool, {}).get('status') in {'FAILED', 'INTERRUPTED'} else 'waiting'}'>"
-        f"{escape(label)} · {escape(str(latest.get(tool, {}).get('status') or 'waiting').lower())}</li>"
-        for tool, label in checkpoints
+    target_note = (
+        f"<p class='muted'>Latest target: <code>{escape(str(recent_target))}</code></p>"
+        if recent_target else ""
     )
     return (
-        "<section class='card arcade-card discovery-scene'><div class='arcade-heading'>"
-        "<div><span class='section-index'>02 / TOOL RUNTIME</span><h2>Tool loop trail</h2></div><span class='badge'>Explicit run</span></div>"
-        "<p>Checkpoints reflect saved tool outcomes. Discovery, archive, and baseline checks run only when requested from the terminal.</p>"
-        f"{_arcade_track(state=state, label=track_label, stage=stage)}"
-        f"<ol class='arcade-steps tool-steps' style='--tool-count:{len(checkpoints)}'>{steps}</ol>"
-        + (f"<p class='muted'>Latest target: <code>{escape(str(recent_target))}</code></p>"
-           if recent_target else "")
-        + "</section>"
+        header
+        + "<p class='muted'>Only saved executions appear here. "
+        "<a href='/audit'>Run audit</a> shows exact work counts and errors.</p>"
+        + f"<ol class='arcade-steps tool-steps' style='--tool-count:{len(checkpoints)}'>{steps}</ol>"
+        + target_note + "</div>"
     )
-
 
 class PanelAuthStore:
     """Separate operator password and short-lived browser sessions."""
@@ -611,8 +640,10 @@ def _layout(title: str, content: str, *, active: str, status: int = 200) -> HTML
     nav = "".join(
         f"<a href='{path}' class='{'active' if active == path else ''}'>{label}</a>"
         for path, label in (
-            ("/", "Operations"), ("/targets", "Targets"), ("/candidates", "Candidates"),
-            ("/investigations", "Investigations"), ("/system", "System"),
+            ("/", "Operations"), ("/terminal", "Terminal"), ("/audit", "Run audit"),
+            ("/targets", "Targets"), ("/candidates", "Candidates"),
+            ("/investigations", "Investigations"), ("/findings", "Findings"),
+            ("/system", "System"),
         )
     )
     return _html(
@@ -844,7 +875,10 @@ def _setup_form(values: dict[str, str], *, error: str | None = None) -> str:
     )
 
 
-def build_panel_app(state_root: Path | str, *, external_origin: str | None = None) -> Starlette:
+def build_panel_app(
+    state_root: Path | str, *, external_origin: str | None = None,
+    model_transport: httpx.BaseTransport | None = None,
+) -> Starlette:
     """Build loopback-bound owner setup and review with optional exact HTTPS proxy origin."""
     external_host_list, external_origin_list = _external_transport_allowlist(external_origin, label="panel")
     external_hosts = frozenset(external_host_list)
@@ -854,6 +888,8 @@ def build_panel_app(state_root: Path | str, *, external_origin: str | None = Non
     setup = PublicSetupStore(root)
     candidates = CandidateStore(root / "candidates")
     experiments = PublicExperimentStore(root)
+    reports = PublicFindingReport(root)
+    terminal = PublicOperatorTerminal(root, transport=model_transport)
     mcp_key = McpCredentialStore(root / "auth")
     port_text = os.environ.get("GOBLIN_PUBLIC_MCP_PORT", "8766")
     if not port_text.isdecimal() or not 1 <= int(port_text) <= 65535:
@@ -974,10 +1010,11 @@ def build_panel_app(state_root: Path | str, *, external_origin: str | None = Non
         response = _layout(
             "Operations",
             "<p class='lede'>Monitor your targets, follow every saved checkpoint, and turn change signals into reviewable leads. "
-            "<a href='/setup'>Configure targets →</a></p>"
+            "<a href='/setup'>Configure targets →</a> · "
+            "<a href='/terminal'>Open terminal →</a> · "
+            "<a href='/audit'>Inspect run audit →</a></p>"
             f"<div class='grid metrics-grid'>{tiles}</div>"
-            f"{_progress_scene(config, latest, fingerprint=record['fingerprint'] if record else None)}"
-            f"{_tool_progress_scene(record['fingerprint'] if record else None, tool_runs)}"
+            f"{_progress_scene(config, latest, fingerprint=record['fingerprint'] if record else None, runs=tool_runs)}"
             f"<section class='card'><h2>Latest watch cycle</h2>{cycle}</section>",
             active="/",
         )
@@ -1146,11 +1183,37 @@ def build_panel_app(state_root: Path | str, *, external_origin: str | None = Non
             for item in proposal_rows
         )
         proof = row.get("proof_state") or {}
+        current_setup = setup.load()
+        suggested = (
+            public_model_agent_options(current_setup["configuration"], row)[:6]
+            if current_setup and (row.get("source_trigger") or {}).get("setup_fingerprint") == current_setup["fingerprint"]
+            else []
+        )
+        suggestion_rows = "".join(
+            f"<div class='row'><div><strong>{escape(str(item['name']))}</strong>"
+            f"<p>{escape(str(item['reason']))}</p>"
+            f"<small>{escape(str(item['suggested_targets'][0]))} · "
+            f"up to {item['max_requests']} request(s)</small></div>"
+            f"<span class='badge'>{escape(str(item['phase']))}</span></div>"
+            for item in suggested
+        )
         recent_outcome = (row.get("review_outcomes") or [None])[-1]
+        report_link = ""
+        if recent_outcome and recent_outcome["decision"] == "VALID":
+            try:
+                reports.render(candidate_id)
+            except (KeyError, ValueError):
+                pass
+            else:
+                report_link = (
+                    f"<p><a href='/candidates/{quote(candidate_id)}/report.md'>"
+                    "Download full finding report ↗</a></p>"
+                )
         fields = (
             ("State", row["candidate_state"]["state"]),
             ("Owner outcome", recent_outcome["decision"] if recent_outcome else "Pending"),
-            ("Proof stage", proof.get("proof_stage") or "Unknown"),
+            ("Initial proof gap", proof.get("proof_stage") or "Unknown"),
+            ("Latest validation", (row.get("validation_rounds") or [{}])[-1].get("state") or "Pending"),
             ("Next action", row.get("next_action") or "Review evidence"),
             ("Source", (row.get("source_trigger") or {}).get("source") or "Recorded observation"),
             ("Artifacts", str(verified["artifact_count"])),
@@ -1214,10 +1277,16 @@ def build_panel_app(state_root: Path | str, *, external_origin: str | None = Non
             f"<div class='grid'><section class='card'><h2>Review state</h2>{details}</section>"
             f"<section class='card'><h2>Missing proof</h2><ul>{gaps}</ul>"
             "<p>A review note records judgment; it does not establish vulnerability proof.</p></section></div>"
+            f"<section class='card'><h2>Model-ready next lanes</h2>"
+            "<p>These lanes fit the saved target, evidence, and request budget. "
+            "The model proposes one hypothesis; the owner reviews and dispatches it.</p>"
+            f"{suggestion_rows or '<p>Review the saved evidence or target setup before another tool step.</p>'}"
+            f"<p><a href='/terminal?candidate={quote(candidate_id)}'>Ask for the next hypothesis →</a></p></section>"
             f"<section class='card'><h2>Experiment plans</h2>"
             "<p>MCP can propose; the local owner reviews and separately runs an available adapter.</p>"
             f"{proposal_items or '<p>No proposals saved.</p>'}</section>"
-            f"<section class='card'><h2>Artifact lineage</h2>{artifacts or '<p>No artifacts attached.</p>'}</section>"
+            f"<section class='card'><h2>Artifact lineage</h2>{artifacts or '<p>No artifacts attached.</p>'}"
+            f"{report_link}</section>"
             f"{structure_card}"
             f"<section class='card'><h2>Operator memory</h2>"
             f"{outcomes or '<p>No owner outcome yet.</p>'}"
@@ -1239,6 +1308,285 @@ def build_panel_app(state_root: Path | str, *, external_origin: str | None = Non
             "<small>Record what changed, what evidence is missing, or why this lead was set aside.</small></div>"
             "<button type='submit'>Save review note</button></form></section>",
             active="/candidates",
+        )
+
+    def terminal_page(*, selected: str = "", error: str | None = None, question: str = "") -> HTMLResponse:
+        record = setup.load()
+        model = record["configuration"]["model"] if record else {"provider": "unconfigured"}
+        model_name = model.get("model_name") or model["provider"]
+        recent = candidates.list_candidates(limit=50)
+        choices = "".join(
+            f"<option value='{escape(str(item['candidate_id']), quote=True)}'"
+            f"{' selected' if item['candidate_id'] == selected else ''}>"
+            f"{escape(str(item['title'])[:90])}</option>"
+            for item in recent
+        )
+        entries = terminal.history(limit=10, all_contexts=True)
+        transcript = "".join(
+            "<div class='terminal-exchange'>"
+            f"<div class='terminal-prompt'>owner@{escape(str(item['candidate_id'] or 'runtime'))}"
+            f" · {escape(str(item['recorded_at']))}</div>"
+            f"<div class='terminal-question'>{escape(str(item['question']))}</div>"
+            f"<div class='terminal-prompt'>goblin@{escape(str(item['model_name']))}</div>"
+            f"<pre class='terminal-answer'>{escape(str(item['answer']))}</pre></div>"
+            for item in entries
+        ) or (
+            "<div class='terminal-prompt'>goblin@runtime</div>"
+            "<pre class='terminal-answer'>No model exchange is recorded yet. "
+            "Select a saved candidate to attach its compact evidence, or ask about the latest watch. "
+            "A next hypothesis is saved for owner review; this terminal never executes a target.</pre>"
+        )
+        plans = experiments.list(limit=8)
+        plan_rows = "".join(
+            f"<div class='row'><div><a href='/candidates/{quote(str(item['candidate_id']))}'>"
+            f"{escape(str(item['plan']['experiment']['agent']))}</a>"
+            f"<div class='muted'>{escape(str(item['plan']['experiment']['hypothesis']))}</div>"
+            f"<div class='audit-meta'>{escape(str(item['experiment_id']))}</div></div>"
+            f"<span class='badge'>{escape(str(item['status']))}</span></div>"
+            for item in plans
+        )
+        warning = f"<p class='danger' role='alert'>{escape(error)}</p>" if error else ""
+        model_note = (
+            "Choose a local or hosted model in <a href='/setup'>Setup</a> to converse here. "
+            "MCP clients can still use Goblin's separate endpoint."
+            if model["provider"] in {"external_mcp", "unconfigured"}
+            else f"Configured reasoning: <strong>{escape(str(model_name))}</strong> via "
+                 f"{escape(str(model['provider']))}. Responses and hypotheses use saved, bounded context."
+        )
+        return _layout(
+            "Operator terminal",
+            "<p class='lede'>Ask Goblin about saved work and request the next bounded hypothesis. "
+            "The model reads compact evidence and prior experiment outcomes. "
+            "Owner approval and tool dispatch happen separately.</p>"
+            f"<section class='card'><p>{model_note}</p>{warning}"
+            "<div class='terminal-surface'><div class='terminal-bar'>"
+            "<span class='terminal-dot'></span><span class='terminal-dot'></span>"
+            "<span class='terminal-dot'></span><strong>goblin@runtime / model session</strong>"
+            "</div><div class='terminal-screen' aria-label='Model transcript'>"
+            f"{transcript}</div></div>"
+            "<form class='setup-form terminal-compose' method='post' action='/terminal'>"
+            "<div><label for='terminal-candidate'>Candidate context</label>"
+            f"<select id='terminal-candidate' name='candidate_id'><option value=''>"
+            f"Runtime overview</option>{choices}</select>"
+            "<small>Choose one saved candidate for proof gaps and experiment history.</small></div>"
+            "<div><label for='terminal-question'>Ask Goblin</label>"
+            f"<textarea id='terminal-question' name='question' maxlength='1000'"
+            f" placeholder='What changed in the last watch?'>{escape(question)}</textarea></div>"
+            "<div class='terminal-actions'><button type='submit' name='mode' value='ask'>"
+            "Ask model</button><button type='submit' name='mode' value='suggest'>"
+            "Suggest next hypothesis</button></div></form></section>"
+            f"<section class='card'><h2>Recent hypotheses</h2>"
+            f"{plan_rows or '<p>No model or MCP experiment proposal has been saved.</p>'}"
+            "<p class='muted'>Proposed is not executed. Review and dispatch exact plans from the "
+            "owner CLI; the run audit records each result.</p></section>",
+            active="/terminal", status=400 if error else 200,
+        )
+
+    async def terminal_route(request: Request) -> Response:
+        if not authorized(request):
+            return RedirectResponse("/login", status_code=303)
+        selected = request.query_params.get("candidate", "")
+        if request.method == "GET":
+            return terminal_page(selected=selected)
+        if not _origin_ok(request, external_hosts=external_hosts, external_origins=external_origins):
+            return _html("<main><h1>Request denied</h1></main>", status=403)
+        values = await _form(request, max_bytes=4096)
+        if values is None:
+            return terminal_page(error="Invalid terminal form")
+        selected = values.get("candidate_id", "")
+        question = values.get("question", "")
+        try:
+            if values.get("mode") == "ask":
+                await run_in_threadpool(terminal.ask, question, candidate_id=selected or None)
+            elif values.get("mode") == "suggest":
+                if not selected:
+                    raise ValueError("Select a saved candidate before requesting a hypothesis")
+                await run_in_threadpool(PublicModelPlanner(root, transport=model_transport).suggest, selected)
+            else:
+                raise ValueError("Choose Ask model or Suggest next hypothesis")
+        except (httpx.HTTPError, ModelRouterError):
+            return terminal_page(
+                selected=selected, question=question,
+                error="Configured model request failed or returned an invalid response",
+            )
+        except (KeyError, OSError, ValueError) as exc:
+            return terminal_page(selected=selected, question=question, error=str(exc))
+        return RedirectResponse(
+            f"/terminal?candidate={quote(selected)}" if selected else "/terminal",
+            status_code=303, headers=_HEADERS,
+        )
+
+    async def run_audit(request: Request) -> Response:
+        if not authorized(request):
+            return RedirectResponse("/login", status_code=303)
+        watches = candidates.list_watch_cycles(limit=20)
+        runs = candidates.list_tool_runs(limit=50)
+        plans = experiments.list(limit=50)
+        leads = candidates.list_candidates(limit=50)
+        burp_runs = [item for item in runs if item["tool"] == "burp"]
+        def timestamp(value: object) -> str:
+            try:
+                return datetime.fromtimestamp(float(value), UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+            except (TypeError, ValueError, OverflowError):
+                return "Unknown time"
+        def tool_work(item: dict) -> str:
+            summary = item.get("summary") or {}
+            if type(summary.get("request_count")) is int:
+                return f"{summary['request_count']} request(s)"
+            if type(summary.get("routes_checked")) is int:
+                return f"{summary['routes_checked']} route(s) checked"
+            if isinstance(summary.get("ports_checked"), list):
+                return f"{len(summary['ports_checked'])} port(s) checked"
+            if type(summary.get("query_count")) is int:
+                return f"{summary['query_count']} provider query(s)"
+            if type(summary.get("route_count")) is int:
+                return f"{summary['route_count']} saved route(s)"
+            return "work count not recorded"
+        def audit_empty(message: str) -> str:
+            return f'<p class="audit-empty">{escape(message)}</p>'
+        watch_rows = "".join(
+            f"<div class='row'><div><strong>Watch {escape(str(item['cycle_id']))}</strong>"
+            f"<div class='audit-meta'>{escape(timestamp(item['started_unix']))} · "
+            f"{escape(str((item['summary'] or {}).get('requests', 0)))} request(s) · "
+            f"{escape(str((item['summary'] or {}).get('unknown_status', 0)))} unknown status · "
+            f"{escape(str(item.get('error_type') or 'no process error'))}</div></div>"
+            f"<span class='badge'>{escape(str(item['status']))}</span></div>"
+            for item in watches
+        )
+        tool_rows = "".join(
+            f"<div class='row'><div><strong>{escape(str(item['tool']))}</strong>"
+            f"<div class='audit-meta'>{escape(timestamp(item['started_unix']))} · "
+            f"{escape(str(item['target_url']))} · "
+            f"{escape(tool_work(item))} · "
+            f"{escape(str(item.get('error_type') or 'no process error'))}</div>"
+            f"<div class='audit-meta'>Run {escape(str(item['run_id']))}</div></div>"
+            f"<span class='badge'>{escape(str(item['status']))}</span></div>"
+            for item in runs
+        )
+        plan_rows = "".join(
+            f"<div class='row'><div><a href='/candidates/{quote(str(item['candidate_id']))}'>"
+            f"{escape(str(item['plan']['experiment']['agent']))}</a>"
+            f"<div class='audit-meta'>{escape(timestamp(item['created_unix']))} · "
+            f"{escape(str(item['plan']['experiment']['hypothesis']))}</div>"
+            f"<div class='audit-meta'>Experiment {escape(str(item['experiment_id']))} · "
+            f"attempt {escape(str((item.get('attempt') or {}).get('status') or 'none'))}</div></div>"
+            f"<span class='badge'>{escape(str(item['status']))}</span></div>"
+            for item in plans
+        )
+        lead_rows = "".join(
+            f"<div class='row'><div><a href='/candidates/{quote(str(item['candidate_id']))}'>"
+            f"{escape(str(item['title']))}</a><div class='audit-meta'>"
+            f"{escape(str(item['candidate_id']))} · "
+            f"{len(item.get('artifact_lineage') or [])} artifact(s) · "
+            f"{len(item.get('validation_rounds') or [])} validation round(s) · "
+            f"owner {escape(str(((item.get('review_outcomes') or [None])[-1] or {}).get('decision') or 'unreviewed'))}"
+            "</div></div>"
+            f"<span class='badge'>{escape(str(item['candidate_state']['state']))}</span></div>"
+            for item in leads
+        )
+        metrics = (
+            ("Recent watch cycles", len(watches)),
+            ("Recent tool runs", len(runs)),
+            ("Recent Burp replays", len(burp_runs)),
+            ("Recent hypotheses", len(plans)),
+            ("Recent candidates", len(leads)),
+            ("Recent owner valid", sum(
+                1 for item in leads
+                if ((item.get("review_outcomes") or [None])[-1] or {}).get("decision") == "VALID"
+            )),
+        )
+        tiles = "".join(
+            f"<section class='card metric-card'><div class='muted'>{escape(label)}</div>"
+            f"<div class='metric'>{value}</div></section>" for label, value in metrics
+        )
+        response = _layout(
+            "Run audit",
+            "<p class='lede'>Live records from this public instance. Availability in the toolchain "
+            "and synthetic CI checks do not count as target executions or findings.</p>"
+            f"<div class='grid audit-metrics'>{tiles}</div>"
+            f"<section class='card'><h2>Burp Proxy</h2><p>"
+            f"{'Last replay: ' + escape(str(burp_runs[0]['status'])) + ' · ' + escape(timestamp(burp_runs[0]['started_unix'])) if burp_runs else 'No Burp replay in recent run history.'}"
+            "</p><p class='muted'>Burp is an optional owner-provided proof engine. "
+            "It appears here only after a reviewed run is recorded.</p></section>"
+            f"<section class='card'><h2>Watch cycles</h2>{watch_rows or audit_empty('No watch cycle recorded.')}</section>"
+            f"<section class='card'><h2>Tool executions</h2>{tool_rows or audit_empty('No adapter in recent run history.')}</section>"
+            f"<section class='card'><h2>Model and MCP hypotheses</h2>{plan_rows or audit_empty('No hypothesis saved.')}</section>"
+            f"<section class='card'><h2>Candidate lineage</h2>{lead_rows or audit_empty('No candidate saved.')}</section>",
+            active="/audit",
+        )
+        response.headers["Refresh"] = "15"
+        return response
+
+    async def finding_report(request: Request) -> Response:
+        if not authorized(request):
+            return RedirectResponse("/login", status_code=303)
+        candidate_id = request.path_params["candidate_id"]
+        try:
+            markdown = reports.render(candidate_id)
+        except (KeyError, ValueError):
+            return _layout(
+                "Report unavailable",
+                "<p class='danger'>A current owner-valid review and matching saved proof "
+                "are required for this report.</p>",
+                active="/findings", status=409,
+            )
+        return Response(
+            markdown, media_type="text/markdown",
+            headers={
+                **_HEADERS,
+                "Content-Disposition": f'attachment; filename="goblin-{candidate_id}-report.md"',
+            },
+        )
+
+    async def findings(request: Request) -> Response:
+        if not authorized(request):
+            return RedirectResponse("/login", status_code=303)
+        rows = candidates.list_candidates(limit=100)
+        reviewed = [
+            row for row in rows
+            if ((row.get("review_outcomes") or [None])[-1] or {}).get("decision") == "VALID"
+        ]
+        items = []
+        for row in reviewed:
+            candidate_id = str(row["candidate_id"])
+            try:
+                candidates.verify_candidate(candidate_id)
+            except (KeyError, ValueError):
+                items.append(
+                    f"<div class='row'><strong>{escape(candidate_id)}</strong>"
+                    "<span class='badge danger'>Integrity warning</span></div>"
+                )
+                continue
+            outcome = row["review_outcomes"][-1]
+            latest_round = (row.get("validation_rounds") or [{}])[-1]
+            evidence = ", ".join(
+                str(item["kind"]) for item in (row.get("artifact_lineage") or [])[-4:]
+            )
+            try:
+                reports.render(candidate_id)
+            except (KeyError, ValueError):
+                report_link = "<small>Report needs a saved proof observation.</small>"
+            else:
+                report_link = (
+                    f"<a href='/candidates/{quote(candidate_id)}/report.md'>"
+                    "Download full report ↗</a>"
+                )
+            items.append(
+                f"<div class='row'><div><a href='/candidates/{quote(candidate_id)}'>"
+                f"{escape(str(row['title']))}</a>"
+                f"<div class='audit-meta'>Latest validation {escape(str(latest_round.get('state') or 'pending'))} · "
+                f"{len(row.get('artifact_lineage') or [])} artifact(s)</div>"
+                f"<p>{escape(str(outcome.get('note') or 'Owner review saved.'))}</p>"
+                f"<small>Recent evidence: {escape(evidence or 'none')}</small>"
+                f"<div>{report_link}</div></div>"
+                "<span class='badge'>Owner valid</span></div>"
+            )
+        return _layout(
+            "Findings",
+            "<p class='lede'>Owner-validated leads with saved evidence lineage. "
+            "Review the linked artifacts and proof state before reporting.</p>"
+            f"<section class='card'>{''.join(items) or '<p>No owner-validated finding has been recorded.</p>'}</section>",
+            active="/findings",
         )
 
     async def system(request: Request) -> Response:
@@ -1267,12 +1615,16 @@ def build_panel_app(state_root: Path | str, *, external_origin: str | None = Non
         Route("/login", login, methods=["GET", "POST"]),
         Route("/logout", logout, methods=["POST"]),
         Route("/", operations),
+        Route("/terminal", terminal_route, methods=["GET", "POST"]),
+        Route("/audit", run_audit),
         Route("/targets", targets),
         Route("/setup", setup_route, methods=["GET", "POST"]),
         Route("/candidates", candidate_list),
         Route("/investigations", investigations),
         Route("/investigations/{candidate_id}", investigation_detail),
+        Route("/candidates/{candidate_id}/report.md", finding_report),
         Route("/candidates/{candidate_id}", candidate_detail, methods=["GET", "POST"]),
+        Route("/findings", findings),
         Route("/system", system),
     ])
     app.add_middleware(PanelHostMiddleware, external_hosts=external_hosts)

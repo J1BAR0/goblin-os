@@ -97,6 +97,7 @@ TOOL_AGENT_REGISTRY: dict[str, ToolAgentSpec] = {
     "waybackurls": ToolAgentSpec("waybackurls", "history", ("scope_domain",), ("historical_url",), True, 3, 120),
     "katana": ToolAgentSpec("katana", "surface", ("live_url",), ("route", "script"), True, 8, 120, max_requests=360),
     "js": ToolAgentSpec("js", "surface", ("live_url",), ("js_route", "script_signal"), True, 12, 120, max_requests=48),
+    "browser": ToolAgentSpec("browser", "context", ("response_differential",), ("browser_context",), False, 1, 60, max_requests=4),
     "baseline_control": ToolAgentSpec(
         "baseline_control",
         "proof",

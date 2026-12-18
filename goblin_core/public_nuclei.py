@@ -1,8 +1,8 @@
-"""One network-isolated passive Nuclei analysis of a scoped candidate HEAD.
+"""One network-isolated passive Nuclei review of an exact candidate response.
 
-The target request is made by Goblin's pinned transport. Nuclei receives only
-a temporary, bounded response-header snapshot and runs in a network namespace.
-Matches are informational review signals, never vulnerability proof.
+Goblin makes one DNS-pinned, TLS-verified GET. Nuclei sees only a bounded
+temporary response snapshot in a network namespace, then the raw bytes are
+discarded. Template matches are triage signals requiring owner validation.
 """
 
 from __future__ import annotations
@@ -56,11 +56,36 @@ http:
         regex:
           - "(?mi)^x-powered-by: .+"
 """,
+    "goblin-passive-confidential-document": """id: goblin-passive-confidential-document
+info:
+  name: Public confidential document marker
+  author: goblin
+  severity: medium
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: body
+        condition: and
+        case-insensitive: true
+        words:
+          - "confidential"
+          - "do not distribute"
+""",
 }
 
 
-def _capture_head(target_url: str) -> tuple[int, bytes]:
-    """One exact DNS-pinned HEAD; only two bounded non-secret headers reach Nuclei."""
+_MAX_RESPONSE_BODY = 8192
+
+
+def _capture_response(target_url: str) -> tuple[int, bytes]:
+    """One exact DNS-pinned GET; keep at most 8 KiB of textual response body."""
     parsed = urlsplit(target_url)
     host = parsed.hostname
     if not host:
@@ -84,20 +109,35 @@ def _capture_head(target_url: str) -> tuple[int, bytes]:
 
     connection._create_connection = connect_pinned
     try:
+        route = parsed.path or "/"
+        if parsed.query:
+            route += "?" + parsed.query
         connection.request(
-            "HEAD", parsed.path or "/",
+            "GET", route,
             headers={"User-Agent": "Goblin-Passive-Review/1", "Accept-Encoding": "identity"},
         )
         response = connection.getresponse()
         try:
+            encoding = (response.getheader("Content-Encoding") or "identity").lower()
+            if encoding != "identity":
+                raise ValueError("Compressed Nuclei response is not accepted")
+            content_type = response.getheader("Content-Type") or ""
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            if not (media_type.startswith("text/") or media_type in {
+                "application/json", "application/xml", "application/javascript",
+            }):
+                raise ValueError("Passive Nuclei requires a textual response")
+            body = response.read(_MAX_RESPONSE_BODY + 1)
+            if len(body) > _MAX_RESPONSE_BODY:
+                raise ValueError("Passive Nuclei response exceeds 8 KiB")
             lines = [f"HTTP/1.1 {response.status} Observed"]
-            for name in ("Server", "X-Powered-By"):
+            for name in ("Content-Type", "Server", "X-Powered-By"):
                 value = response.getheader(name)
                 if value is not None and 1 <= len(value) <= 256 and all(
                     32 <= ord(char) <= 126 for char in value
                 ):
                     lines.append(f"{name}: {value}")
-            raw = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
+            raw = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + body
             return response.status, raw
         finally:
             response.close()
@@ -106,13 +146,13 @@ def _capture_head(target_url: str) -> tuple[int, bytes]:
 
 
 class PublicNucleiRunner(PublicDiscoveryRunner):
-    """Run a fixed pair of passive header templates with no tool network access."""
+    """Run vetted passive response templates with no tool network access."""
 
     def __init__(
         self, state: Path | str, *,
         resolve_binary: Callable[[str], str | None] = shutil.which,
         execute: Callable[[list[str], Path, int, dict[str, str]], None] = _execute,
-        capture: Callable[[str], tuple[int, bytes]] = _capture_head,
+        capture: Callable[[str], tuple[int, bytes]] = _capture_response,
     ) -> None:
         super().__init__(state, resolve_binary=resolve_binary)
         self.execute_nuclei = execute
@@ -141,7 +181,7 @@ class PublicNucleiRunner(PublicDiscoveryRunner):
             if (candidate.get("review_outcomes") or [{}])[-1].get("decision") == "DEAD":
                 raise ValueError("Owner marked this candidate dead")
             if record["configuration"]["max_requests_per_cycle"] < 1:
-                raise ValueError("Nuclei HEAD exceeds the saved per-cycle budget")
+                raise ValueError("Nuclei GET exceeds the saved per-cycle budget")
             nuclei = self.resolve_binary("nuclei")
             unshare = self.resolve_binary("unshare")
             if not nuclei or not unshare:
@@ -186,10 +226,12 @@ class PublicNucleiRunner(PublicDiscoveryRunner):
                     return {
                         "candidate_id": candidate_id, "url": target_url,
                         "http_status": status, "request_count": 1,
-                        "mode": "offline_passive_headers",
+                        "mode": "offline_passive_response",
                         "response_sha256": hashlib.sha256(raw).hexdigest(),
+                        "body_sha256": hashlib.sha256(raw.partition(bytes((13, 10, 13, 10)))[2]).hexdigest(),
+                        "signal_count": int("goblin-passive-confidential-document" in matches),
                         "template_ids": sorted(matches),
-                        "meaning": "informational_review_signals_not_vulnerability_proof",
+                        "meaning": "passive_template_signal_requires_owner_validation",
                     }
 
                 return self._run_recorded(

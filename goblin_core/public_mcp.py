@@ -23,6 +23,9 @@ from goblin_core.public_inventory import PublicInventoryRunner
 from goblin_core.public_resolve import PublicDnsxRunner
 from goblin_core.public_httpx_probe import PublicHttpxRunner
 from goblin_core.public_nuclei import PublicNucleiRunner
+from goblin_core.public_query_validation import PublicQueryValidationRunner
+from goblin_core.public_dom_xss import PublicDomXssRunner
+from goblin_core.public_owned_idor import PublicOwnedIdorRunner
 from goblin_core.public_vulnx import PublicVulnxRunner
 from goblin_core.public_katana import PublicKatanaRunner
 from goblin_core.public_script import PublicScriptRunner
@@ -238,7 +241,7 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
         return _tool_result({"error": "Unknown tool or arguments"}, error=True)
 
     return Server(
-        "Goblin OS public edition", version="2.0.0", description=_INSTRUCTIONS,
+        "Goblin OS public edition", version="2.0.1", description=_INSTRUCTIONS,
         instructions=_INSTRUCTIONS, on_list_tools=list_tools, on_call_tool=call_tool,
     )
 
@@ -398,10 +401,34 @@ def main() -> int:
     probe.add_argument("--target", required=True, help="Exact saved URL")
     probe.add_argument("--confirm-permission", action="store_true")
     nuclei = commands.add_parser(
-        "nuclei-once", help="Run offline passive Nuclei header review for one saved candidate",
+        "nuclei-once", help="Run offline passive Nuclei response review for one saved candidate",
     )
     nuclei.add_argument("--candidate", required=True, help="Saved candidate ID")
     nuclei.add_argument("--confirm-permission", action="store_true")
+    query = commands.add_parser(
+        "query-validate-once", help="Compare three exact read-only query variants for one candidate",
+    )
+    query.add_argument("--candidate", required=True, help="Saved candidate ID")
+    query.add_argument("--parameter", required=True, help="One reviewed query parameter")
+    query.add_argument("--control", required=True, help="Short normal query value")
+    query.add_argument("--close-parens", type=int, default=0, choices=(0, 1, 2))
+    query.add_argument("--confirm-permission", action="store_true")
+    dom = commands.add_parser(
+        "dom-xss-once", help="Check one scoped browser alert canary for client-side XSS",
+    )
+    dom.add_argument("--candidate", required=True, help="Saved candidate ID")
+    dom.add_argument("--client-route", required=True, help="Client-side path, such as /search")
+    dom.add_argument("--parameter", required=True, help="Client-side query parameter")
+    dom.add_argument("--confirm-permission", action="store_true")
+    idor = commands.add_parser(
+        "owned-idor-once", help="Compare four read-only object responses with two owned accounts",
+    )
+    idor.add_argument("--candidate", required=True, help="Other account object candidate")
+    idor.add_argument("--owned-url", required=True, help="First account own object URL")
+    idor.add_argument("--account-a-token-file", required=True, type=Path)
+    idor.add_argument("--account-b-token-file", required=True, type=Path)
+    idor.add_argument("--confirm-permission", action="store_true")
+    idor.add_argument("--confirm-owned-accounts", action="store_true")
     vulnx = commands.add_parser(
         "vulnx-once", help="Look up one public CVE for a saved candidate",
     )
@@ -740,6 +767,43 @@ def main() -> int:
         try:
             result = PublicNucleiRunner(args.state).run_once(args.candidate)
         except (KeyError, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            parser.error(str(exc))
+        print(json.dumps({"tool_run": result}, sort_keys=True))
+        return 0
+    if args.command == "query-validate-once":
+        if not args.confirm_permission:
+            parser.error("Confirm permission for three read-only query probes")
+        try:
+            result = PublicQueryValidationRunner(args.state).run_once(
+                args.candidate, parameter=args.parameter, control=args.control,
+                syntax="'" + ")" * args.close_parens,
+            )
+        except (KeyError, OSError, RuntimeError, ValueError, httpx.HTTPError) as exc:
+            parser.error(str(exc))
+        print(json.dumps({"tool_run": result}, sort_keys=True))
+        return 0
+    if args.command == "dom-xss-once":
+        if not args.confirm_permission:
+            parser.error("Confirm permission for this bounded browser canary")
+        try:
+            result = PublicDomXssRunner(args.state).run_once(
+                args.candidate, client_route=args.client_route, parameter=args.parameter,
+            )
+        except (KeyError, OSError, RuntimeError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps({"tool_run": result}, sort_keys=True))
+        return 0
+    if args.command == "owned-idor-once":
+        if not args.confirm_permission or not args.confirm_owned_accounts:
+            parser.error("Confirm permission and ownership of both account tokens")
+        try:
+            result = PublicOwnedIdorRunner(args.state).run_once(
+                args.candidate, owned_url=args.owned_url,
+                account_a_token_file=args.account_a_token_file,
+                account_b_token_file=args.account_b_token_file,
+                confirmed_owned_accounts=True,
+            )
+        except (KeyError, OSError, RuntimeError, ValueError) as exc:
             parser.error(str(exc))
         print(json.dumps({"tool_run": result}, sort_keys=True))
         return 0

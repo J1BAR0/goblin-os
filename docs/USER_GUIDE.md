@@ -1,15 +1,18 @@
 # Goblin 2.0 detailed guide
 
-This guide covers the standalone MIT public edition: owner setup, bounded
-watching, candidate evidence, model-neutral MCP, optional execution lanes,
-HTTPS, and Windows WSL. Targets and limits come only from the owner. The
-export contains no private Goblin application data or credentials.
+Goblin is one operator workspace for a local model, bounded Linux tools,
+and evidence you can replay. On a Windows workstation, the owner uses the
+browser while WSL runs the Python core and tool adapters. Tailscale Serve can
+provide private HTTPS; a local Ollama model can answer freeform questions in
+the terminal. The model-neutral MCP endpoint keeps other clients on the same
+candidate and experiment ledger. Targets and limits come only from the owner.
+This standalone MIT export contains no private application data or credentials.
 
 ## Synthetic interface preview
 
 These screenshots use only reserved synthetic target names and saved demo
-outcomes. The desktop Operations view shows an active synthetic watch and
-saved tool checkpoints; the mobile Setup view shows the domain/IP list and
+outcomes. The desktop Operations view shows one pointy-hatted Goblin scene with an active
+synthetic watch and saved tool checkpoints; the mobile Setup view shows the domain/IP list and
 budget inputs. In the live panel, the Goblin runs and clears a repeating
 skeleton lane while a watch or tool run is active. Motion is illustrative;
 checkpoint labels always come from saved results. Reduced-motion settings
@@ -18,6 +21,12 @@ show the same scene without animation.
 ![Synthetic Goblin Operations panel](../screenshots/operations-desktop.png)
 
 ![Synthetic mobile Goblin Setup panel](../screenshots/setup-mobile.png)
+
+![Synthetic Operator terminal](../screenshots/terminal-desktop.png)
+
+![Synthetic mobile Operator terminal](../screenshots/terminal-mobile.png)
+
+![Synthetic Run audit](../screenshots/run-audit-desktop.png)
 
 ## First-run setup record
 
@@ -74,21 +83,44 @@ their saved metadata shown in the review panel.
 
 ## Local operator review panel
 
-The optional local panel projects confirmed scope, recent watch cycles, saved
-candidate review leads, and MCP connection status from the same portable stores.
-It has a separate owner password and short-lived browser session. A newly
-issued MCP key appears only in the first successful setup response; subsequent
-views show connection status without the key value. A signed-in owner can add
-bounded review notes and classified outcomes to a candidate; each is recorded
-in the replayable ledger after event and artifact integrity checks. The detail page shows proof
-gaps and artifact metadata, never raw artifact bodies. Notes and outcomes are operator memory, not vulnerability proof. The panel does not execute a target. Candidate detail also shows saved
-experiment proposals, owner review state, and linked result metadata. Its five destinations project Operations,
-user-configured Targets, Candidates, replayable Investigation timelines, and
-System. The investigation view verifies saved events and artifact digests before
-showing metadata; it never serves raw artifact bodies. The panel supports
-setup and review; browser capture and proof adapters use owner CLI commands.
-The panel always binds to loopback. An explicit HTTPS proxy origin can enable owner access through a
-separate TLS reverse proxy.
+The owner panel has Operations, Operator terminal, Run audit, Targets,
+Candidates, Investigations, Findings, and System views. It projects confirmed
+scope, watch cycles, executed tool runs, candidate evidence, experiment plans,
+and MCP connection status from the portable stores. The run audit refreshes
+every 15 seconds and distinguishes available adapters from executed runs. It
+shows a Burp replay only when a Burp result was actually recorded; a timed-out
+watch with no candidate remains a timed-out watch, not a finding.
+
+The panel has a separate owner password and short-lived browser session. A
+new MCP key appears only in the first successful setup response; later views
+show connection status without the key value. A signed-in owner can add bounded
+review notes and classified outcomes to a candidate. Each is recorded after
+event and artifact integrity checks. Candidate detail shows proof gaps and
+artifact metadata, never raw artifact bodies. Candidate detail ranks the
+model-ready next lanes by saved evidence, exact target shape, and request
+budget. Findings lists owner-validated candidates with their latest
+validation state and review rationale. When the review basis includes a
+saved proof observation, Candidate and Findings offer a full Markdown
+attack-chain report. It traces completed model plans to exact run IDs and
+request counts, then includes observed status and body digests, reproduction,
+impact, remediation, and every reviewed artifact hash. An owner should check
+the report against the saved artifacts before external submission. Historical
+reports remain available after a later target-list revision. Investigation
+timelines verify saved events and artifact digests before showing metadata.
+
+In Operator terminal, select a saved candidate or the runtime overview and
+ask a freeform question. The configured local Ollama or hosted model returns
+a real answer in the owner-only, bounded local transcript. The terminal is
+a conversation surface, not a fixed command parser. The model receives compact saved context,
+not raw response bodies. Suggest next hypothesis asks the same configured
+model for one scoped plan. The plan enters the existing PROPOSED ledger. The
+owner must review and dispatch it separately; neither chat nor suggestion
+sends target requests. After a plan is recorded or rejected, another
+suggestion sees the prior status and bounded result signal. Unresolved plans
+block another suggestion. With external_mcp, use an MCP-capable client to
+call Goblin's proposal tools; the built-in terminal needs a local or hosted
+model selected in Setup. The panel always binds to loopback. An explicit HTTPS
+proxy origin enables owner access through a separate TLS reverse proxy.
 
 For a direct install, first set a password of at least 16 characters in a
 terminal, then start the panel:
@@ -124,8 +156,8 @@ docker compose --profile operator up -d panel
 Open the same loopback login URL and complete **Setup**. Then start the watch
 and MCP services with `docker compose --profile operator up -d`. The
 `operator` profile leaves the default two-service installation available.
-The setup form changes only the validated owner state. The five
-destinations show saved state; authenticated proof actions remain a release gate.
+The setup form changes only validated owner state. The terminal proposes
+bounded work; the owner CLI remains the execution lane for approved adapters.
 
 ## HTTPS proxy route for the owner panel
 
@@ -339,25 +371,29 @@ cooldown and tool-run ledger. Their approved owner-dispatched plans need a
 20-second budget and one request or query. DNSx also needs the resolver
 disclosure flag at dispatch. The base image does not install either binary.
 
-## Offline passive Nuclei header review
+## Offline passive Nuclei response review
 
 Install Nuclei and Linux unshare separately on the host. For a saved
 candidate, the owner can run:
 
     goblin-public nuclei-once --candidate watch-... --confirm-permission
 
-Goblin makes one exact candidate-path HEAD through checked DNS pinning and
-verified TLS. It does not follow redirects, send cookies, or retain a body.
-Only bounded Server and X-Powered-By header values enter a temporary
-owner-only response file. Nuclei runs two bundled informational templates in
-passive mode inside a network namespace with no network access. The temporary
-response and raw Nuclei output are deleted after the run; the durable ledger
-keeps only the response digest, status, and matched template IDs. A match is a
-review signal, not vulnerability proof. An approved Nuclei proposal can
-dispatch the same one-request step with a 35-second minimum time budget. The
-shared one-minute cooldown and saved request budget apply. Hosts without
-unprivileged network namespaces cannot run this optional adapter. The base
-container image does not bundle Nuclei.
+Goblin makes one exact candidate-path GET through checked DNS pinning and
+verified TLS. It does not follow redirects or send cookies. Only a textual
+response of at most 8 KiB enters a temporary owner-only snapshot. Nuclei runs
+three bundled, reviewed passive templates inside a network namespace with no
+network access: Server and X-Powered-By header clues, plus a potential public
+confidential-document marker requiring HTTP 200 and both confidential and
+do-not-distribute text. This last match is a triage signal, not proof by itself.
+The owner must inspect the body and record the outcome separately.
+
+The temporary response and raw Nuclei output are deleted after the run; the
+durable ledger keeps the status, response and body digests, and matched
+template IDs. An approved model or MCP Nuclei proposal dispatches the same
+one-request step with a 35-second minimum time budget. The shared one-minute
+cooldown and saved request budget apply. Hosts without unprivileged network
+namespaces cannot run this optional adapter. The base container image does
+not bundle Nuclei or the broader unreviewed template corpus.
 
 ## Direct owner VulnX CVE context
 
@@ -515,6 +551,64 @@ MIT covers Goblin source; Chromium and Playwright retain their own upstream
 and [Playwright Python license](https://github.com/microsoft/playwright-python/blob/main/LICENSE).
 The image also contains distribution packages and Python dependencies under
 their respective notices.
+
+## Three-request SQL query validation
+
+For a candidate with saved baseline/control and browser context, an owner can
+compare one ordinary query value, a malformed quote/parenthesis value, and a
+balanced comment closure. This is a narrow read-only follow-up when a general
+SQL scanner cannot finish within its cap:
+
+~~~bash
+goblin-public query-validate-once --candidate watch-... --parameter q --control orange --close-parens 2 --confirm-permission
+~~~
+
+Goblin sends exactly three GETs through the same DNS-pinned, TLS-verified
+scoped gateway. It permits one saved candidate path and one selected
+parameter, follows no redirects, and sends no cookies. The saved artifact
+contains statuses, JSON result counts, SQL error markers, and body digests;
+the response bodies are not retained. A positive differential still needs an
+owner's explicit review. A full finding report identifies these three
+requests and preserves an inconclusive scanner outcome as inconclusive.
+
+## Bounded browser DOM XSS validation
+
+After a saved baseline and Playwright context, the owner can test one
+client-side route and parameter with an unpredictable, harmless alert canary:
+
+~~~bash
+goblin-public dom-xss-once --candidate watch-... --client-route /search --parameter q --confirm-permission
+~~~
+
+The candidate is an exact saved document URL; the fragment route is appended
+locally in Chromium. Goblin pins the origin address, verifies TLS, and fulfills
+up to 48 same-origin GETs through its own fetcher. It blocks redirects,
+external origins, socket traffic, non-GET requests, cookies, and downloads.
+Each resource is capped at 2 MiB and the run at 8 MiB. A page alert matching
+the unpredictable canary is saved as a review signal, with request counts and
+digests but no page bodies. The saved setup must allow at least eight requests;
+modern SPAs may need a higher budget. Linux or WSL 2 with Playwright and
+Chromium is required. The owner reviews the artifact before classifying it.
+
+## Four-read owned-account object validation
+
+When you control two accounts and two numeric objects under the same saved
+route, keep each account's bearer token in a separate owner-only file
+(mode 0600). After baseline and browser context on account B's object URL:
+
+~~~bash
+goblin-public owned-idor-once --candidate watch-... --owned-url https://example.test/rest/basket/6 --account-a-token-file /private/a.token --account-b-token-file /private/b.token --confirm-permission --confirm-owned-accounts
+~~~
+
+Goblin performs exactly four DNS-pinned, TLS-verified GETs: anonymous B,
+account A's own object, account B's own object, and account A reading B's
+object. It follows no redirects and sends no cookies. The narrowly supported
+JSON shape has a `data` object with numeric `id` and `UserId`; a
+positive signal requires anonymous denial, distinct owners, and the exact
+cross-account body digest matching B's own response. Tokens and raw bodies
+are never stored or printed. This is a read-only proof lane for accounts and
+objects you own; setup or mutation of test accounts happens outside Goblin
+only in a fixture you control. An owner review is required before a report.
 
 ## Automated proof adapters
 
@@ -715,8 +809,9 @@ No tool returns raw evidence blobs.
 
 A local model can use this connection when its host application supports MCP,
 just as a hosted model can. The host application calls the tools; the model
-adapter alone is not an MCP client. This is manual API-key configuration, not
-OAuth discovery or the final graphical setup wizard.
+adapter alone is not an MCP client. Browser Setup saves the model lane and
+issues the separate MCP key. MCP clients can propose into the same ledger
+used by the Operator terminal.
 
 The saved `ollama_native` or `openai_compat` model lane can also propose from
 the local CLI, without requiring an external MCP host:
@@ -725,26 +820,28 @@ the local CLI, without requiring an external MCP host:
 goblin-public suggest-experiment --candidate toolroute-...
 ```
 
-The model sees only the candidate URL, compact proof gaps, recent artifact
-kinds, available adapter names, current budgets, and aggregate owner review
-counts for the same broad class. It does not receive raw
-artifact bodies, session cookies, or a private program corpus. A hosted model
-receives that compact context at the configured HTTPS endpoint; its API key
-comes only from the configured environment variable and is not persisted.
-The model's JSON output is revalidated against current saved scope, candidate
-integrity, and tool limits before it becomes a `PROPOSED` review record.
-No target request or automatic approval follows. For `external_mcp`, use
-`goblin_propose_experiment` in the MCP host instead. A clean disposable
-installed export also passed a real local Ollama proposal using a synthetic
-candidate: the model returned one bounded
-baseline/control plan, Goblin persisted it as `PROPOSED`, and no target
-request occurred. This verifies local-model hypothesis generation; an
-external MCP host still needs its own proposal-tool acceptance. Synthetic
-Ollama and hosted adapter tests also pass.
+The model sees the candidate URL, compact proof gaps, recent artifact kinds
+and validation states, the last four experiment statuses and bounded tool
+signals, currently eligible adapter names, required evidence, expected
+artifact types, exact suggested targets, budgets, and aggregate owner review
+counts for the same broad class. Root discovery is offered only for an exact
+saved root containing the candidate; domain-only lookups are not offered for
+IP targets. Baseline, browser context, and Burp form a preferred evidence
+sequence, while parameterized proof agents require a reviewed parameter.
+It does not receive raw artifact bodies, session
+cookies, or a private program corpus. A hosted model receives this compact
+context at the configured HTTPS endpoint; its API key comes only from the
+configured environment variable and is not persisted. Model JSON is
+revalidated against current saved scope, candidate integrity, and tool limits
+before it becomes a PROPOSED review record. An unresolved plan blocks the
+next suggestion; a recorded result or rejection permits the next hypothesis.
+No target request or automatic approval follows. For external_mcp, use
+goblin_propose_experiment in the MCP host. A local model can also use the
+built-in Operator terminal after selecting ollama_native in Setup.
 
-For a client on the same host, use the loopback URL above. Remote use is a
-release gate: it needs an HTTPS proxy and reviewed host/origin policy before a
-remote URL can be offered. Set
+For a client on the same host, use the loopback URL above. Remote use needs
+an HTTPS proxy and exact Host/Origin policy. The laptop tailnet route was
+tested with owner login, bearer denial, and certificate verification. Set
 `GOBLIN_PUBLIC_MCP_KEY` in the MCP host's environment to the value in the
 owner-only key file. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp)
 accepts:
@@ -775,7 +872,7 @@ recipes; a disposable Kali acceptance also verified Claude Code 2.1.346
 connects with the current Goblin bearer key, rejects the old key after rotation,
 and reconnects with the new key. Another disposable acceptance verified Codex
 CLI 0.177.4 with local Ollama `qwen2.5:7b-16k` calling `goblin_status` through
-this bearer-protected MCP connection, receiving the then-current `read_only=true` status, and completing
+this bearer-protected MCP connection, receiving a status response, and completing
 its turn. The test server, key, and client state were removed. A 4K-context
 model rejected the Codex startup request; the tested 16K model passed.
 
@@ -816,9 +913,15 @@ wizard does not configure this proxy; use the explicit service origins below.
 
 ## Windows installation through WSL
 
-The tested Windows path runs Goblin's Python package in WSL and uses Windows
-only for the optional HTTPS proxy. It needs Python 3.11 or newer in the Linux
-distribution; Docker Desktop is not required. On the tested Windows laptop,
+The tested Windows path uses Windows for the owner browser and Tailscale
+Serve, with Goblin's Python core and tools inside WSL. It needs Python 3.11 or
+newer in the Linux distribution; Docker Desktop is not required. A configured
+Ollama model, such as Qwen 2.5, can run locally or on a trusted tailnet node.
+The model answers questions and proposes bounded plans; it does not issue
+target requests from the terminal. A
+[Mullvad exit node](https://tailscale.com/docs/features/exit-nodes/mullvad-exit-nodes)
+is an optional Tailscale add-on for egress and is configured outside Goblin.
+It does not replace target permission or the per-cycle request budget. On the tested Windows laptop,
 a fresh package installed in a disposable WSL 1 Kali environment with Python
 3.13, then completed owner setup, three scheduled content-watch cycles against
 an owned loopback fixture, candidate replay, panel/MCP HTTPS, and key
@@ -927,9 +1030,10 @@ direct-install WSL path above is the tested Windows option.
 
 ## Capabilities and limits
 
-The public manifest describes 17 tool lanes. Bounded watch, baseline/control,
+The public manifest describes 18 tool lanes. Bounded watch, baseline/control,
+browser context,
 GAU, Waybackurls, RustScan, ffuf, passive Subfinder and DNSx, exact-URL HTTPx,
-passive Nuclei headers, offline Katana routes, and static JavaScript routes
+passive Nuclei response matches, offline Katana routes, and static JavaScript routes
 have reviewed owner-run paths. VulnX is a direct CVE lookup. Burp, Dalfox,
 XSSFinder, Ghauri, and Interactsh additionally have automated, candidate-bound
 proof adapters behind an exact-path request gateway. Their signals are leads,

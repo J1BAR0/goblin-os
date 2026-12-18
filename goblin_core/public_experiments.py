@@ -439,6 +439,13 @@ class PublicExperimentStore:
                     experiment["targets"][0],
                 )
                 run_id = result["run_id"]
+            elif agent == "browser":
+                from goblin_core.public_browser import PublicBrowserRunner
+
+                result = PublicBrowserRunner(self.setup.root).run_once(
+                    existing["candidate_id"], max_requests=experiment["max_requests"],
+                )
+                run_id = result["run_id"]
             elif agent == "burp":
                 from goblin_core.public_burp_automation import PublicAutomatedBurpRunner
 
@@ -557,6 +564,7 @@ class PublicExperimentStore:
                 "rustscan": len(summary.get("ports_checked", [])),
                 "ffuf": summary.get("routes_checked"),
                 "baseline_control": summary.get("request_count"),
+                "browser": summary.get("request_count"),
                 "gau": 1,
                 "waybackurls": 1,
                 "subfinder": summary.get("query_count"),
@@ -590,6 +598,14 @@ class PublicExperimentStore:
                 if hashlib.sha256(evidence).hexdigest() != summary.get("evidence_sha256"):
                     raise ValueError("Baseline result digest does not match saved evidence")
                 source_refs = ("baseline-control",)
+            if experiment["agent"] == "browser" and run["status"] == "COMPLETED":
+                if (summary.get("candidate_id") != existing["candidate_id"]
+                        or summary.get("artifact_id") != "browser-context"):
+                    raise ValueError("Browser result does not reference this candidate")
+                evidence = self.candidates.read_artifact(existing["candidate_id"], "browser-context")
+                if hashlib.sha256(evidence).hexdigest() != summary.get("evidence_sha256"):
+                    raise ValueError("Browser result digest does not match saved evidence")
+                source_refs = ("browser-context",)
             if experiment["agent"] in {"burp", "dalfox", "xssfinder", "ghauri", "interactsh"} and run["status"] == "COMPLETED":
                 proof_id = experiment["agent"] + "-automated"
                 cap = summary.get("request_cap")

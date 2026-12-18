@@ -28,7 +28,7 @@ from goblin_core.scope import canonical_endpoint
 
 DEFAULT_PORTS = (80, 443, 8080, 8443)
 DEFAULT_WORDS = ("robots.txt", "sitemap.xml", "api", "health", "login", "admin")
-_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
+_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,31}){0,2}\Z")
 _MAX_RESULT_BYTES = 64 * 1024
 
 

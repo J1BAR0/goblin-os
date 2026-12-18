@@ -513,7 +513,7 @@ class CandidateStore:
                 "decision": decision, "note": note.strip(), "recorded_at": now,
                 "basis_round": record["candidate_state"]["current_round"],
                 "basis_artifact_ids": [
-                    item["artifact_id"] for item in record["artifact_lineage"][-8:]
+                    item["artifact_id"] for item in record["artifact_lineage"]
                 ],
                 "meaning": "owner_classification_not_vulnerability_proof",
             }
@@ -609,7 +609,7 @@ class CandidateStore:
         run_id = _identifier(run_id, "tool run ID")
         if not isinstance(setup_fingerprint, str) or not _FINGERPRINT.fullmatch(setup_fingerprint):
             raise ValueError("Invalid tool setup fingerprint")
-        if tool not in TOOL_AGENT_REGISTRY and tool != "browser":
+        if tool not in TOOL_AGENT_REGISTRY and tool not in {"browser", "query_validation", "dom_xss_validation", "owned_idor_validation"}:
             raise ValueError("Unsupported tool")
         if not isinstance(target_url, str) or len(target_url) > 2048:
             raise ValueError("Invalid tool target URL")

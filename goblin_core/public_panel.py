@@ -1318,8 +1318,10 @@ def build_panel_app(
             f"<small>{escape(item['experiment_id'])} · "
             f"{escape(str(item['plan']['execution_mode']))} · "
             f"{escape(str(item['plan']['experiment']['max_requests']))} request(s)</small></div>"
-            f"<span class='badge'>{escape(item['status'])}"
-            f"{' · ' + escape(item['attempt']['status']) if item.get('attempt') else ''}</span></div>"
+            f"<div><span class='badge'>{escape(item['status'])}"
+            f"{' · ' + escape(item['attempt']['status']) if item.get('attempt') else ''}</span>"
+            f"<div><a href='/experiments/{quote(item['experiment_id'])}'>Review plan →</a></div>"
+            "</div></div>"
             for item in proposal_rows
         )
         proof = row.get("proof_state") or {}
@@ -1423,7 +1425,7 @@ def build_panel_app(
             f"{suggestion_rows or '<p>Review the saved evidence or target setup before another tool step.</p>'}"
             f"<p><a href='/terminal?candidate={quote(candidate_id)}'>Ask for the next hypothesis →</a></p></section>"
             f"<section class='card'><h2>Experiment plans</h2>"
-            "<p>MCP can propose; the local owner reviews and separately runs an available adapter.</p>"
+            "<p>MCP can propose and run an available adapter after the local owner approves the exact plan with an explicit model execution grant.</p>"
             f"{proposal_items or '<p>No proposals saved.</p>'}</section>"
             f"<section class='card'><h2>Artifact lineage</h2>{artifacts or '<p>No artifacts attached.</p>'}"
             f"{report_link}</section>"
@@ -1482,7 +1484,9 @@ def build_panel_app(
             f"{escape(str(item['plan']['experiment']['agent']))}</a>"
             f"<div class='muted'>{escape(str(item['plan']['experiment']['hypothesis']))}</div>"
             f"<div class='audit-meta'>{escape(str(item['experiment_id']))}</div></div>"
-            f"<span class='badge'>{escape(str(item['status']))}</span></div>"
+            f"<div><span class='badge'>{escape(str(item['status']))}</span>"
+            f"<div><a href='/experiments/{quote(item['experiment_id'])}'>Review plan →</a></div>"
+            "</div></div>"
             for item in plans
         )
         warning = f"<p class='danger' role='alert'>{escape(error)}</p>" if error else ""
@@ -1556,6 +1560,115 @@ def build_panel_app(
             status_code=303, headers=_HEADERS,
         )
 
+    async def experiment_detail(request: Request) -> Response:
+        if not authorized(request):
+            return RedirectResponse("/login", status_code=303)
+        experiment_id = request.path_params["experiment_id"]
+        try:
+            item = experiments.get(experiment_id)
+            candidates.verify_candidate(item["candidate_id"])
+        except (KeyError, ValueError):
+            return _html("<main><h1>Experiment not found</h1></main>", status=404)
+        if request.method == "POST":
+            if not _origin_ok(
+                request, external_hosts=external_hosts, external_origins=external_origins,
+            ):
+                return _html("<main><h1>Request denied</h1></main>", status=403)
+            values = await _form(request, max_bytes=2048)
+            allowed = {
+                "decision", "confirm_owner_review", "allow_model_execution",
+                "allow_archive_query", "allow_provider_query",
+            }
+            if (
+                values is None or set(values) - allowed
+                or any(values.get(key) not in {None, "yes"} for key in allowed - {"decision"})
+                or values.get("confirm_owner_review") != "yes"
+            ):
+                return _layout(
+                    "Invalid experiment review",
+                    "<p class='danger'>Review the exact plan and confirm your decision.</p>",
+                    active="/audit", status=400,
+                )
+            try:
+                experiments.review(
+                    experiment_id, decision=values.get("decision", ""),
+                    confirmed_owner=True,
+                    allow_model_execution=values.get("allow_model_execution") == "yes",
+                    allow_archive_query=values.get("allow_archive_query") == "yes",
+                    allow_provider_query=values.get("allow_provider_query") == "yes",
+                )
+            except ValueError as exc:
+                return _layout(
+                    "Experiment review not saved",
+                    f"<p class='danger'>{escape(str(exc))}</p>"
+                    f"<p><a href='/experiments/{quote(experiment_id)}'>Back to plan</a></p>",
+                    active="/audit", status=400,
+                )
+            return RedirectResponse(
+                f"/experiments/{quote(experiment_id)}", status_code=303, headers=_HEADERS,
+            )
+        plan = item["plan"]["experiment"]
+        agent = plan["agent"]
+        targets = "".join(
+            f"<li><code>{escape(str(target))}</code></li>" for target in plan["targets"]
+        )
+        detail = (
+            f"<p><strong>Query parameter:</strong> <code>{escape(str(plan['parameter']))}</code></p>"
+            if plan.get("parameter") else
+            f"<p><strong>CVE ID sent to provider:</strong> <code>{escape(str(plan['cve_id']))}</code></p>"
+            if plan.get("cve_id") else ""
+        )
+        provider = (
+            "<label><input type='checkbox' name='allow_archive_query' value='yes'> "
+            "Allow a third-party archive query for this domain</label>"
+            if agent in {"gau", "waybackurls"} else
+            "<label><input type='checkbox' name='allow_provider_query' value='yes'> "
+            "Allow this bounded external provider query</label>"
+            if agent in {"subfinder", "dnsx", "interactsh", "vulnx"} else ""
+        )
+        form = (
+            f"<form class='setup-form' method='post' action='/experiments/{quote(experiment_id)}'>"
+            "<label><input type='checkbox' name='allow_model_execution' value='yes'> "
+            "Let the model execute this exact plan once through MCP</label>"
+            f"{provider}"
+            "<label><input type='checkbox' name='confirm_owner_review' value='yes' required> "
+            "I reviewed the target, tool, and budgets</label>"
+            "<div class='terminal-actions'>"
+            "<button type='submit' name='decision' value='approve'>Approve plan</button>"
+            "<button type='submit' name='decision' value='reject'>Reject plan</button>"
+            "</div></form>"
+            if item["status"] == "PROPOSED" else ""
+        )
+        approval = (
+            "<p>MCP execution granted for this plan. The model can call "
+            "<code>goblin_execute_experiment</code> with the experiment ID.</p>"
+            if item["model_execution_allowed"] and item["status"] == "APPROVED"
+            else "<p>MCP execution was not granted. The owner CLI can run an approved plan.</p>"
+            if item["status"] == "APPROVED" else ""
+        )
+        attempt = item.get("attempt")
+        attempt_text = (
+            f"<p>Attempt {escape(str(attempt['attempt_number']))}: "
+            f"{escape(str(attempt['status']))} via {escape(str(attempt['initiator']))}"
+            f" · run {escape(str(attempt.get('result_run_id') or 'none'))}</p>"
+            if attempt else "<p>No execution attempt recorded.</p>"
+        )
+        return _layout(
+            "Experiment review",
+            f"<p><a href='/candidates/{quote(item['candidate_id'])}'>← Candidate</a></p>"
+            f"<section class='card'><h2>{escape(str(agent))} · {escape(str(item['status']))}</h2>"
+            f"<p><strong>Hypothesis:</strong> {escape(str(plan['hypothesis']))}</p>"
+            f"<p><strong>Expected artifact:</strong> {escape(str(plan['expected_artifact']))}</p>"
+            f"{detail}<p><strong>Scope:</strong></p><ul>{targets}</ul>"
+            f"<p><strong>Budget:</strong> {escape(str(plan['max_requests']))} request(s) "
+            f"or queries in {escape(str(plan['budget_seconds']))} seconds.</p>"
+            f"<p><strong>Expand when:</strong> {escape(str(plan['expand_when']))}</p>"
+            f"<p><strong>Stop when:</strong> {escape(str(plan['stop_when']))}</p>"
+            f"<p><strong>Experiment ID:</strong> <code>{escape(experiment_id)}</code></p>"
+            f"{form}{approval}{attempt_text}</section>",
+            active="/audit",
+        )
+
     async def run_audit(request: Request) -> Response:
         if not authorized(request):
             return RedirectResponse("/login", status_code=303)
@@ -1611,7 +1724,9 @@ def build_panel_app(
             f"{escape(str(item['plan']['experiment']['hypothesis']))}</div>"
             f"<div class='audit-meta'>Experiment {escape(str(item['experiment_id']))} · "
             f"attempt {escape(str((item.get('attempt') or {}).get('status') or 'none'))}</div></div>"
-            f"<span class='badge'>{escape(str(item['status']))}</span></div>"
+            f"<div><span class='badge'>{escape(str(item['status']))}</span>"
+            f"<div><a href='/experiments/{quote(item['experiment_id'])}'>Review plan →</a></div>"
+            "</div></div>"
             for item in plans
         )
         lead_rows = "".join(
@@ -1744,7 +1859,7 @@ def build_panel_app(
         return _layout(
             "System",
             f"<div class='grid'><section class='card'><h2>Scope authority</h2>{summary}{roots}<p><a href='/setup'>Review setup</a></p></section>"
-            f"<section class='card'><h2>MCP connection</h2><p>Read and local proposal tools · no target execution · "
+            f"<section class='card'><h2>MCP connection</h2><p>Read, proposal, and owner-granted execution tools · "
             f"{'key configured' if mcp_key.is_configured() else 'key required'}</p>"
             f"<p>{mcp_location}: <code>{mcp_url}</code></p>{mcp_access_note}"
             f"<p>Use a separate Goblin MCP key in your client. The operator password never grants MCP access.</p></section></div>",
@@ -1759,6 +1874,7 @@ def build_panel_app(
         Route("/hunt-now", hunt_now, methods=["POST"]),
         Route("/terminal", terminal_route, methods=["GET", "POST"]),
         Route("/audit", run_audit),
+        Route("/experiments/{experiment_id}", experiment_detail, methods=["GET", "POST"]),
         Route("/targets", targets),
         Route("/setup", setup_route, methods=["GET", "POST"]),
         Route("/candidates", candidate_list),

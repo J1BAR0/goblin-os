@@ -59,7 +59,7 @@ identity-encoded 200 body of at most 64 KiB and never persists body bytes.
 Without this opt-in, watching remains HEAD-only. Changing modes creates a new
 setup revision and baseline. `goblin-public show-setup` prints a compact
 summary. This setup record
-makes no target request and does not yet grant execution through MCP.
+makes no target request and does not grant execution by itself; each MCP action also needs a saved owner-approved plan and explicit model execution grant.
 
 ## Interactive first-run setup
 
@@ -335,8 +335,7 @@ observation artifact and initial validation round; no extra target request is
 made. The route is a lead, not vulnerability proof. Additional saved matches
 can be promoted eight at a time with
 `goblin-public promote-tool-run --run-id tool-... --offset 8`. Replaying the
-same run does not duplicate a candidate or validation round. The command does
-not run automatically from the watcher or MCP.
+same run does not duplicate a candidate or validation round. The promotion command does not run automatically from the watcher or MCP; an owner-granted MCP ffuf or archive run can invoke the bounded candidate handoff.
 
 The Goblin source is MIT. [RustScan is GPL-3.0-only](https://docs.rs/crate/rustscan/2.4.1/source/Cargo.toml.orig)
 and [ffuf is MIT](https://github.com/ffuf/ffuf/blob/master/LICENSE); their
@@ -427,9 +426,11 @@ stores only severity, CVSS/EPSS scores, four triage flags, and the CVE ID in a
 replayable candidate artifact. Provider descriptions and raw output are
 discarded. This is external context, not evidence that the candidate's asset
 uses an affected product or version. The owner must confirm the third-party
-query separately. The shared cooldown applies. This lane is direct CLI only;
-a model proposal cannot approve or dispatch it until the experiment contract
-has a structured CVE input. The base image does not bundle VulnX.
+query separately. The shared cooldown applies. A model can propose a plan with one uppercase
+`cve_id`, one candidate URL, and one provider query; the owner must separately
+approve MCP execution and the provider disclosure before model dispatch.
+The built-in local model suggests this lane only when a saved candidate title or
+owner note names the CVE. The base image does not bundle VulnX.
 
 ## Offline Katana first-page routes
 
@@ -518,7 +519,7 @@ request. The check records bounded status and body digests, a linked evidence
 artifact, and a second candidate validation round. Equal or unavailable
 responses remain inconclusive; a route difference is a review signal, not a
 vulnerability finding. The command shares the discovery lock and one-minute
-cooldown. It is not launched automatically by the watcher or read-only MCP.
+cooldown. It is not launched by the watcher; an owner-granted MCP execution can dispatch it.
 
 ## Bounded Playwright browser context
 
@@ -693,11 +694,14 @@ your machine. It does not require a domain you own. The public Interactsh
 provider can be replaced with an owner-operated HTTPS server.
 
 A model or MCP client can propose a proof plan with one `parameter` string;
-the local owner reviews and approves it before
-`run-approved-experiment` dispatches anything. The plan's request and time
-budgets are enforced again at execution. Burp's proxy URL, XSSFinder's
-checkout path, and Interactsh's server URL are local dispatch options.
-The MCP endpoint never executes target requests.
+the local owner reviews and approves it before any dispatch. The plan's
+request and time budgets are enforced again at execution. The owner CLI can
+dispatch directly; a model can call `goblin_execute_experiment` after
+the owner explicitly grants MCP execution for that exact plan. Burp's proxy
+URL and XSSFinder's checkout path are server-side MCP options
+(`GOBLIN_PUBLIC_BURP_PROXY` and `GOBLIN_PUBLIC_XSSFINDER_PATH`);
+the model cannot set them. The MCP Interactsh server uses the fixed default
+provider; use the owner CLI for a custom server.
 
 ## Manual proof fallback
 
@@ -728,7 +732,7 @@ Basic watching works without a model.
 ## Local MCP connection
 
 From this package directory, install the server extra, save the setup record,
-create an access key, and bind the read-only MCP endpoint to loopback:
+create an access key, and bind the MCP endpoint to loopback:
 
 ```bash
 python3 -m pip install '.[server]'
@@ -746,21 +750,44 @@ configured key. It binds only to `127.0.0.1`; any remote connection needs a
 separately configured HTTPS transport and access policy. A key placed in an MCP
 client is distinct from Goblin's operator password and any model-provider key.
 
-The MCP endpoint exposes eight tools. Seven read saved state or validate a
-hypothesis; `goblin_propose_experiment` writes a bounded local review record.
+The MCP endpoint exposes nine tools. Seven read saved state or validate a
+hypothesis; `goblin_propose_experiment` writes a bounded local review record;
+`goblin_execute_experiment` dispatches one saved owner-granted plan.
 `goblin_list_tool_agents` describes 18 registered tool lanes, including
-lanes reserved for direct owner CLI use. Those lanes are not 18 model-executable
-MCP calls. `goblin_validate_experiment` accepts a candidate ID, a registered
+VulnX with a structured CVE ID and separate provider consent. All 18 lanes share one
+model-facing execution call rather than 18 separate MCP methods.
+`goblin_validate_experiment` accepts a candidate ID, a registered
 tool-agent name, a hypothesis, expected artifact, exact saved target URLs,
 time/request budgets, and explicit expand/stop conditions. It checks the
 current saved target revision and candidate boundary and returns a stable
 fingerprint and honest adapter availability without saving or executing.
 `goblin_propose_experiment` applies the same checks and persists one deduplicated
 proposal. `goblin_list_experiments` and `goblin_get_experiment` show its status
-to any bearer-authorized MCP client. No MCP tool runs a target or approves a
-proposal.
+and any linked run to a bearer-authorized MCP client. An MCP client cannot
+approve a proposal. It can execute only a plan that separately received an
+owner MCP execution grant; the call takes only `experiment_id`, not new
+targets, tool arguments, or budgets.
 
-The local owner can review and link an existing run:
+For model-driven execution, open a saved plan from **Run audit** or a
+candidate's **Experiment plans** in the password-protected panel. Review its
+exact target, hypothesis, and budgets; select **Let the model execute this exact
+plan once through MCP** and confirm the review. The local CLI grants the same
+permission:
+
+```bash
+goblin-public review-experiment --id exp-... --decision approve --confirm-owner-review --allow-model-execution
+```
+
+The model then calls `goblin_execute_experiment` with that ID and reads
+the returned run summary. Archive agents additionally require
+`--allow-archive-query` at review; Subfinder, DNSx, and Interactsh require
+`--allow-provider-query`; VulnX needs it too. These flags record owner consent for the
+third-party query. A rejected plan, an approval without
+`--allow-model-execution`, a changed setup revision, or a duplicate call
+cannot produce an MCP tool run. An MCP execution does not retry; the local
+owner CLI retains the explicit failed-attempt retry path.
+
+The local owner can also review and link an existing run:
 
 ```bash
 goblin-public experiments --candidate watch-...
@@ -779,7 +806,7 @@ goblin-public review-experiment --id exp-... --decision approve --confirm-owner-
 ```
 
 A revision keeps the semantic experiment ID, records old and new budgets, and
-withdraws any earlier approval. It rechecks current scope and adapter limits;
+withdraws any earlier approval and MCP grant. It rechecks current scope and adapter limits;
 an attempted or recorded experiment cannot be revised. Up to sixteen budget
 revisions are retained. MCP clients can inspect the revision history but cannot
 revise budgets or approve a plan.
@@ -793,7 +820,7 @@ matching saved candidate evidence digest. The write-back adds a replayable
 candidate artifact labeled as a tool result, not vulnerability proof. A failed
 run can be linked as a terminal failure without inventing evidence.
 
-For baseline/control, GAU, Waybackurls, RustScan, ffuf, Subfinder, DNSx, HTTPx, passive Nuclei, offline Katana, static JS, Burp, Dalfox, XSSFinder, Ghauri, and Interactsh, the local owner
+For baseline/control, GAU, Waybackurls, RustScan, ffuf, Subfinder, DNSx, HTTPx, passive Nuclei, offline Katana, static JS, VulnX, Burp, Dalfox, XSSFinder, Ghauri, and Interactsh, the local owner
 can claim one durable execution lease and dispatch the approved adapter:
 
 ```bash
@@ -813,19 +840,21 @@ type, and permits at most two explicit `--retry-failed` attempts. The
 adapter rechecks active scope and its own cooldown; a successful run is
 linked to the approved plan and candidate artifact automatically. Archive
 and ffuf routes then enter the bounded candidate handoff. A handoff failure is
-saved separately and does not erase a completed tool result. No MCP tool can
-claim or execute a lease. The older `discover-once` CLI still runs RustScan
+saved separately and does not erase a completed tool result. The MCP execution
+call uses this same lease, only after the owner grants it for the saved plan.
+The older `discover-once` CLI still runs RustScan
 and ffuf together, while owner dispatch selects exactly one of them. RustScan
 uses the saved target port followed by a fixed short port list; ffuf uses a
 fixed short route list. Each list is capped by the approved request budget,
 and only the selected binary is needed. The manifest reports these lanes with
-`owner_dispatch: true` and their minimum dispatch times. Proof plans also
+`owner_dispatch: true`, `mcp_dispatch_after_owner_grant: true`,
+and their minimum dispatch times. Proof plans also
 require a reviewed `parameter` except Burp. Interactsh requires the provider
 disclosure flag, and Burp needs a local proxy. A model proposal alone does
 not launch any tool.
-VulnX is a direct owner CLI lookup and cannot be approved through a model
-proposal until the CVE ID is part of the structured experiment contract.
-No tool returns raw evidence blobs.
+VulnX also accepts a reviewed structured CVE lookup plan. Its query sends
+the CVE ID, not the target URL, to ProjectDiscovery. No tool returns raw
+evidence blobs.
 
 A local model can use this connection when its host application supports MCP,
 just as a hosted model can. The host application calls the tools; the model
@@ -1043,9 +1072,10 @@ docker compose run --rm --no-deps --entrypoint cat mcp /state/auth/mcp-access-ke
 ```
 
 Use `http://127.0.0.1:8766/mcp` and the bearer key in your MCP host.
-`GOBLIN_PUBLIC_MCP_PORT` changes the MCP loopback port; `GOBLIN_PUBLIC_PANEL_PORT` changes the optional panel port. The model setup record
-does not grant target execution through MCP; only the bounded watch starts
-automatically in this Compose profile. Other adapters require owner CLI. This Compose path requires Linux host networking. The separate
+`GOBLIN_PUBLIC_MCP_PORT` changes the MCP loopback port; `GOBLIN_PUBLIC_PANEL_PORT` changes the optional panel port. The model setup record alone does not grant target execution through MCP.
+The bounded watch starts automatically in this Compose profile; tactical
+adapters require a saved plan and explicit local owner review. A model can
+dispatch an approved adapter only when that review grants MCP execution. This Compose path requires Linux host networking. The separate
 direct-install WSL path above is the tested Windows option.
 
 ## Capabilities and limits
@@ -1054,7 +1084,7 @@ The public manifest describes 18 tool lanes. Bounded watch, baseline/control,
 browser context,
 GAU, Waybackurls, RustScan, ffuf, passive Subfinder and DNSx, exact-URL HTTPx,
 passive Nuclei response matches, offline Katana routes, and static JavaScript routes
-have reviewed owner-run paths. VulnX is a direct CVE lookup. Burp, Dalfox,
+have reviewed owner-run paths. VulnX is a structured CVE lookup. Burp, Dalfox,
 XSSFinder, Ghauri, and Interactsh additionally have automated, candidate-bound
 proof adapters behind an exact-path request gateway. Their signals are leads,
 not vulnerability proof. Optional external binaries are not bundled in the

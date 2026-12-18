@@ -33,7 +33,7 @@ https://github.com/user-attachments/assets/2ee5fd2e-e4e8-4a40-a9ff-87c7651e3628
 | --- | --- |
 | Scope and setup | Exact domains or IPs, exclusions, a request cap, a graphical wizard, and revisioned authority. No /24 sweep. |
 | Hunt now and scheduled watch | One bounded cycle on demand or at the configured cadence. Both use the saved scope, durable lock, rotation cursor, and SQLite audit. |
-| Model and MCP | Freeform owner terminal with local Ollama or compatible hosted adapter. MCP clients can inspect state and propose bounded experiments; the owner approves execution. |
+| Model and MCP | Freeform owner terminal with local Ollama or compatible hosted adapter. MCP clients can propose and execute bounded experiments after the owner grants each saved plan. |
 | Evidence | Candidates, artifact lineage, tool runs, experiment attempts, Burp replay status, and owner-reviewed Markdown reports. |
 | Tools | 18 registered lanes including RustScan, ffuf, Nuclei, Burp, Dalfox, XSSFinder, Ghauri, and Interactsh. Optional binaries install separately under their own licenses. |
 
@@ -44,8 +44,8 @@ shows an idle state when no tool ran.
 
 ## Model-facing MCP calls
 
-Goblin exposes a bearer-protected, model-neutral MCP review surface. An
-MCP-capable host can give a local or hosted model these eight calls. The
+Goblin exposes a bearer-protected, model-neutral MCP operator surface. An
+MCP-capable host can give a local or hosted model these nine calls. The
 owner terminal can also answer through Ollama or a hosted model without
 an MCP host; Ollama alone is not an MCP client. See the
 [MCP connection guide](docs/USER_GUIDE.md#local-mcp-connection).
@@ -58,15 +58,23 @@ an MCP host; Ollama alone is not an MCP client. See the
 | `goblin_list_tool_agents` | Read | The public tool manifest, including adapter availability and execution mode. |
 | `goblin_validate_experiment` | Validate | Checks a candidate-linked plan against the current saved scope, adapter contract, and budgets; sends no target request. |
 | `goblin_propose_experiment` | Local write | Saves a validated hypothesis as a review record; sends no target request. |
+| `goblin_execute_experiment` | Scoped execution | Runs one saved plan after the local owner explicitly grants MCP execution. Returns the recorded attempt and tool summary. |
 | `goblin_list_experiments` | Read | Saved proposals and their owner review or attempt status. |
 | `goblin_get_experiment` | Read | One persisted plan, review state, and any linked result. |
 
 A model can call `goblin_status`, inspect a candidate, inspect the tool
 manifest, validate one plan, and save it for review. A proposal names the
 candidate, agent, hypothesis, expected artifact, exact targets, time and
-request budgets, and expand/stop conditions. The owner then decides whether
-to run a separate scoped adapter through the panel or CLI. **The 18 tool
-lanes are execution contracts, not 18 MCP execute calls.**
+request budgets, and expand/stop conditions. The owner opens the plan from
+**Run audit** or the candidate view and checks **Let the model execute this exact
+plan once through MCP**. The CLI provides the same grant:
+`goblin-public review-experiment --id exp-... --decision approve --confirm-owner-review --allow-model-execution`.
+The model can then call `goblin_execute_experiment` with only that
+experiment ID. Scope, budgets, prerequisites, and a durable one-attempt lease
+are checked again; execution and result write-back use the same adapter path as
+the owner CLI. Archive and provider agents need extra owner consent at approval.
+**The 18 tool lanes share one MCP execution call, not 18 separate execute calls.**
+VulnX uses one structured CVE ID and separate owner consent for its provider query.
 
 ## Start on Windows with WSL
 
@@ -111,7 +119,7 @@ flowchart LR
 ~~~
 
 Basic watching works without a model. A model answer or hypothesis does not
-send target requests. **Hunt now** launches one watch cycle immediately and
+send target requests; an owner-granted `goblin_execute_experiment` call does. **Hunt now** launches one watch cycle immediately and
 resets the next scheduled deadline. Baseline, browser, scanner, and proof
 steps remain separate owner-reviewed actions. The default watch sends HEAD
 and follows no redirects; content watching requires explicit bounded GET
@@ -121,12 +129,12 @@ opt-in. State stays in local SQLite databases and owner-only files.
 
 [ARTEX's published design](https://github.com/BaaRai/ARTEX#readme)
 uses an autonomous planner and workers that run real tools in a continuing
-loop. It also documents scope rules, approvals, and budgets. Goblin makes a
-different authority choice: its model-facing MCP endpoint has no tool
-execution or approval method. Model output can create a bounded proposal;
-a separate owner action is required before target traffic from a tactical
-adapter. This boundary is enforced by the interface, not by asking the
-model to remember a rule.
+loop. It also documents scope rules, approvals, and budgets. Goblin's
+model-facing execution call requires a saved experiment that the local owner
+approved with a separate, explicit MCP grant. The model can propose and then
+execute that exact plan, but cannot approve itself, replace the target, raise
+the budget, or retry a failed attempt through MCP. This boundary is enforced
+in the ledger and dispatcher, not by asking the model to remember a rule.
 
 - **Local authority.** The owner panel uses a password; MCP uses a separate,
   revocable bearer key. Both listen on loopback by default. Tailscale Serve
@@ -135,7 +143,7 @@ model to remember a rule.
   and adapter limits govern each run. The default watch uses HEAD and does
   not follow redirects. Tactical adapters recheck scope before execution.
 - **Reviewable evidence.** SQLite and owner-only files retain candidates,
-  proposals, attempts, audit failures, and artifact lineage. A scanner result
+  proposals, owner execution grants, attempt initiators, audit failures, and artifact lineage. A scanner result
   becomes a finding only after proof and owner review.
 - **Model choice.** Local Ollama keeps model context on the operator's
   machine. A hosted model is optional and receives the context sent to that

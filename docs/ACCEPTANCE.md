@@ -2,6 +2,27 @@
 
 Goblin 2.0.1 passed bounded, local acceptance across four findings against [OWASP Juice Shop](https://owasp.org/projects/juice-shop), an intentionally vulnerable training app. The tested v20.5.0 Node 22 build came from the [official release](https://github.com/juice-shop/juice-shop/releases/tag/v20.5.0) and listened only on `127.0.0.1:3007`. This fixture was separate from the Windows laptop's public panel and the private Goblin runtime.
 
+## Model execution gate (2.0.3 synthetic acceptance)
+
+A local MCP 2.2 host used the bearer-protected HTTP endpoint to propose a
+baseline/control experiment against an owned disposable loopback fixture.
+Calling `goblin_execute_experiment` before owner approval returned an
+error and made zero target requests. The owner approved the exact saved plan
+with an explicit MCP execution grant. One model-facing execution call then
+made the two approved GETs, persisted a tool run and candidate artifact, and
+returned its bounded summary. The attempt records `initiator=MCP`. A
+repeated execution call was denied without a third request. Anonymous MCP
+access and a cross-origin panel review were rejected.
+
+The same test suite checks that an ordinary CLI approval grants no MCP
+execution, provider and archive agents need their separate owner consent,
+budget revisions withdraw previous grants, legacy experiment databases
+migrate with grants disabled, and VulnX accepts only one structured uppercase
+CVE ID and one provider query. The full primary backend environment passed
+1,238 tests with one skip. This synthetic execution test demonstrates the
+authority and audit path; it is not a claim of a new vulnerability or a
+model-completed Juice Shop attack chain.
+
 ## What the operator actually observed
 
 | Stage | Saved result |

@@ -51,6 +51,9 @@ class PublicExperimentStore:
                         ('PROPOSED', 'APPROVED', 'REJECTED', 'RECORDED')),
                     created_unix REAL NOT NULL,
                     reviewed_unix REAL,
+                    model_execution_allowed INTEGER NOT NULL DEFAULT 0,
+                    archive_query_allowed INTEGER NOT NULL DEFAULT 0,
+                    provider_query_allowed INTEGER NOT NULL DEFAULT 0,
                     result_run_id TEXT UNIQUE,
                     result_artifact_id TEXT
                 );
@@ -68,6 +71,7 @@ class PublicExperimentStore:
                     result_run_id TEXT,
                     error_type TEXT,
                     handoff_error_type TEXT,
+                    initiator TEXT NOT NULL DEFAULT 'OWNER_CLI',
                     UNIQUE(experiment_id, attempt_number)
                 );
                 CREATE INDEX IF NOT EXISTS idx_experiment_attempts
@@ -84,6 +88,25 @@ class PublicExperimentStore:
                     PRIMARY KEY(experiment_id, revision_number)
                 );
             """)
+            connection.execute("BEGIN IMMEDIATE")
+            experiment_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(experiments)")
+            }
+            for name in (
+                "model_execution_allowed", "archive_query_allowed", "provider_query_allowed",
+            ):
+                if name not in experiment_columns:
+                    connection.execute(
+                        f"ALTER TABLE experiments ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0"
+                    )
+            attempt_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(experiment_attempts)")
+            }
+            if "initiator" not in attempt_columns:
+                connection.execute(
+                    "ALTER TABLE experiment_attempts ADD COLUMN initiator "
+                    "TEXT NOT NULL DEFAULT 'OWNER_CLI'"
+                )
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -105,6 +128,10 @@ class PublicExperimentStore:
         record["proposal"] = json.loads(record.pop("proposal_json"))
         record["plan"] = json.loads(record.pop("plan_json"))
         record["plan"]["persisted"] = True
+        for name in (
+            "model_execution_allowed", "archive_query_allowed", "provider_query_allowed",
+        ):
+            record[name] = bool(record[name])
         return record
 
     @staticmethod
@@ -113,7 +140,7 @@ class PublicExperimentStore:
     ) -> dict[str, Any] | None:
         row = connection.execute(
             "SELECT attempt_id, attempt_number, status, started_unix, deadline_unix, "
-            "finished_unix, result_run_id, error_type, handoff_error_type "
+            "finished_unix, result_run_id, error_type, handoff_error_type, initiator "
             "FROM experiment_attempts "
             "WHERE experiment_id = ? ORDER BY attempt_number DESC LIMIT 1",
             (experiment_id,),
@@ -243,7 +270,9 @@ class PublicExperimentStore:
                 connection.execute("BEGIN IMMEDIATE")
                 changed = connection.execute(
                     "UPDATE experiments SET proposal_json = ?, plan_json = ?, "
-                    "status = 'PROPOSED', reviewed_unix = NULL "
+                    "status = 'PROPOSED', reviewed_unix = NULL, "
+                    "model_execution_allowed = 0, archive_query_allowed = 0, "
+                    "provider_query_allowed = 0 "
                     "WHERE experiment_id = ? AND status = ? AND proposal_json = ? "
                     "AND NOT EXISTS (SELECT 1 FROM experiment_attempts "
                     "WHERE experiment_id = ?)",
@@ -269,11 +298,26 @@ class PublicExperimentStore:
                 )
         return self.get(experiment_id)
 
-    def review(self, experiment_id: str, *, decision: str, confirmed_owner: bool) -> dict[str, Any]:
+    def review(
+        self, experiment_id: str, *, decision: str, confirmed_owner: bool,
+        allow_model_execution: bool = False,
+        allow_archive_query: bool = False,
+        allow_provider_query: bool = False,
+    ) -> dict[str, Any]:
         if confirmed_owner is not True:
             raise ValueError("Explicit local owner review confirmation is required")
         if decision not in {"approve", "reject"}:
             raise ValueError("Review decision must be approve or reject")
+        if any(type(value) is not bool for value in (
+            allow_model_execution, allow_archive_query, allow_provider_query,
+        )):
+            raise ValueError("Execution grants must be booleans")
+        if decision == "reject" and any((
+            allow_model_execution, allow_archive_query, allow_provider_query,
+        )):
+            raise ValueError("Rejected plans cannot receive execution grants")
+        if not allow_model_execution and (allow_archive_query or allow_provider_query):
+            raise ValueError("Provider grants require model execution approval")
         existing = self.get(experiment_id)
         if existing["status"] != "PROPOSED":
             raise ValueError("Experiment was already reviewed")
@@ -291,15 +335,29 @@ class PublicExperimentStore:
                 current = self.setup.load()
                 if current is None or current["fingerprint"] != existing["setup_fingerprint"]:
                     raise ValueError("Saved target revision changed before approval")
+                agent = checked["experiment"]["agent"]
+                if allow_archive_query and agent not in {"gau", "waybackurls"}:
+                    raise ValueError("Archive query consent applies only to archive agents")
+                if allow_provider_query and agent not in {"subfinder", "dnsx", "interactsh", "vulnx"}:
+                    raise ValueError("Provider query consent applies only to provider agents")
+                if allow_model_execution:
+                    if agent in {"gau", "waybackurls"} and not allow_archive_query:
+                        raise ValueError("Model archive execution needs owner archive consent")
+                    if agent in {"subfinder", "dnsx", "interactsh", "vulnx"} and not allow_provider_query:
+                        raise ValueError("Model provider execution needs owner provider consent")
             with self._connection() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 changed = connection.execute(
-                    "UPDATE experiments SET status = ?, reviewed_unix = ? "
+                    "UPDATE experiments SET status = ?, reviewed_unix = ?, "
+                    "model_execution_allowed = ?, archive_query_allowed = ?, "
+                    "provider_query_allowed = ? "
                     "WHERE experiment_id = ? AND status = 'PROPOSED' "
                     "AND proposal_json = ?",
                     (
                         "APPROVED" if decision == "approve" else "REJECTED",
-                        time.time(), experiment_id, _json(existing["proposal"]),
+                        time.time(), int(allow_model_execution), int(allow_archive_query),
+                        int(allow_provider_query), experiment_id,
+                        _json(existing["proposal"]),
                     ),
                 ).rowcount
                 if changed != 1:
@@ -315,14 +373,20 @@ class PublicExperimentStore:
         burp_proxy: str = "http://127.0.0.1:8080",
         xssfinder_path: Path | str | None = None,
         interactsh_server: str = "https://oast.pro",
+        mcp_invoked: bool = False,
     ) -> dict[str, Any]:
-        """Claim one owner-run lease and dispatch only a supported bounded adapter."""
+        """Claim one reviewed lease and dispatch only a supported bounded adapter."""
         if confirmed_permission is not True:
             raise ValueError("Confirm permission for this active experiment run")
         with self.setup.action_lock():
             existing = self.get(experiment_id)
             if existing["status"] != "APPROVED":
                 raise ValueError("Only an approved experiment can be dispatched")
+            if mcp_invoked:
+                if not existing["model_execution_allowed"]:
+                    raise ValueError("Owner did not grant MCP execution for this experiment")
+                confirmed_archive_query = existing["archive_query_allowed"]
+                confirmed_provider_query = existing["provider_query_allowed"]
             checked = self.planner.validate(existing["proposal"])
             if (
                 checked["fingerprint"] != existing["fingerprint"]
@@ -335,7 +399,7 @@ class PublicExperimentStore:
                 raise ValueError("This agent has no reviewed experiment dispatcher")
             if agent in {"gau", "waybackurls"} and confirmed_archive_query is not True:
                 raise ValueError("Confirm third-party archive disclosure for this run")
-            if agent in {"subfinder", "dnsx", "interactsh"} and confirmed_provider_query is not True:
+            if agent in {"subfinder", "dnsx", "interactsh", "vulnx"} and confirmed_provider_query is not True:
                 raise ValueError("Confirm third-party passive provider disclosure for this run")
             minimum = OWNER_DISPATCH_MIN_SECONDS[agent]
             if experiment["budget_seconds"] < minimum:
@@ -379,11 +443,12 @@ class PublicExperimentStore:
                 attempt_id = "attempt-" + secrets.token_hex(16)
                 connection.execute(
                     "INSERT INTO experiment_attempts(attempt_id, experiment_id, "
-                    "attempt_number, status, started_unix, deadline_unix) "
-                    "VALUES (?, ?, ?, 'RUNNING', ?, ?)",
+                    "attempt_number, status, started_unix, deadline_unix, initiator) "
+                    "VALUES (?, ?, ?, 'RUNNING', ?, ?, ?)",
                     (
                         attempt_id, experiment_id, number, now,
                         now + experiment["budget_seconds"] + 30,
+                        "MCP" if mcp_invoked else "OWNER_CLI",
                     ),
                 )
         run_id: str | None = None
@@ -478,6 +543,13 @@ class PublicExperimentStore:
 
                 result = PublicNucleiRunner(self.setup.root).run_once(
                     existing["candidate_id"],
+                )
+                run_id = result["run_id"]
+            elif agent == "vulnx":
+                from goblin_core.public_vulnx import PublicVulnxRunner
+
+                result = PublicVulnxRunner(self.setup.root).run_once(
+                    existing["candidate_id"], experiment["cve_id"],
                 )
                 run_id = result["run_id"]
             else:
@@ -578,6 +650,7 @@ class PublicExperimentStore:
                 "xssfinder": summary.get("request_count"),
                 "ghauri": summary.get("request_count"),
                 "interactsh": summary.get("request_count"),
+                "vulnx": summary.get("query_count"),
             }.get(experiment["agent"])
             if run["status"] == "COMPLETED" and (
                 type(request_count) is not int

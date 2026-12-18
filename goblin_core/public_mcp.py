@@ -47,15 +47,17 @@ from mcp.types import (
     CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams,
     TextContent, Tool, ToolAnnotations,
 )
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 
 _INSTRUCTIONS = (
-    "This server exposes saved candidates and bounded experiment proposals. Proposing writes only "
-    "a local review record; no MCP tool executes a target or grants action authority. "
-    "Stored candidate status and tool results are not vulnerability proof."
+    "This server exposes saved candidates, bounded experiment proposals, and execution of a "
+    "saved experiment only after separate local owner approval and an explicit MCP execution grant. "
+    "The execution call accepts only the experiment ID; saved scope, adapter limits, and a durable "
+    "one-attempt lease are rechecked before target traffic. Tool results are not vulnerability proof."
 )
 
 
@@ -73,6 +75,9 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
     )
     proposal_write = ToolAnnotations(
         read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False,
+    )
+    target_execution = ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True,
     )
     tools = [
         Tool(
@@ -113,6 +118,7 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
                 "expand_when": {"type": "string", "minLength": 1, "maxLength": 500},
                 "stop_when": {"type": "string", "minLength": 1, "maxLength": 500},
                 "parameter": {"type": "string", "maxLength": 64},
+                "cve_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,8}$"},
             }, "required": [
                 "candidate_id", "agent", "hypothesis", "expected_artifact", "targets",
                 "budget_seconds", "max_requests", "expand_when", "stop_when",
@@ -133,11 +139,24 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
                 "expand_when": {"type": "string", "minLength": 1, "maxLength": 500},
                 "stop_when": {"type": "string", "minLength": 1, "maxLength": 500},
                 "parameter": {"type": "string", "maxLength": 64},
+                "cve_id": {"type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,8}$"},
             }, "required": [
                 "candidate_id", "agent", "hypothesis", "expected_artifact", "targets",
                 "budget_seconds", "max_requests", "expand_when", "stop_when",
             ], "additionalProperties": False},
             annotations=proposal_write,
+        ),
+        Tool(
+            name="goblin_execute_experiment",
+            description=(
+                "Run one exact saved experiment through its bounded adapter only after local owner "
+                "approval explicitly granted MCP execution. Rechecks scope and claims a durable "
+                "one-attempt lease; cannot approve, change targets, increase budgets, or retry."
+            ),
+            input_schema={"type": "object", "properties": {
+                "experiment_id": {"type": "string", "minLength": 52, "maxLength": 52},
+            }, "required": ["experiment_id"], "additionalProperties": False},
+            annotations=target_execution,
         ),
         Tool(
             name="goblin_list_experiments",
@@ -183,7 +202,9 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
                 } if latest is not None else None)
                 return _tool_result({
                     "service": "goblin-os-core", "schema_version": 1,
-                    "read_only": False, "target_execution_enabled": False,
+                    "read_only": False,
+                    "target_execution_enabled": setup.is_configured() if setup is not None else False,
+                    "execution_requires_owner_grant": True,
                     "setup_configured": setup.is_configured() if setup is not None else False,
                     "last_watch_cycle": compact_cycle,
                     "last_tool_run": ({
@@ -222,6 +243,27 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
                 if setup is None:
                     raise ValueError("Saved setup is unavailable for experiment planning")
                 return _tool_result({"experiment": PublicExperimentStore(setup.root).propose(args)})
+            if name == "goblin_execute_experiment" and set(args) == {"experiment_id"}:
+                if setup is None:
+                    raise ValueError("Saved setup is unavailable for experiment execution")
+                if not isinstance(args["experiment_id"], str):
+                    raise ValueError("experiment_id must be a string")
+                ledger = PublicExperimentStore(setup.root)
+                result = await run_in_threadpool(
+                    lambda: ledger.run_approved(
+                        args["experiment_id"], confirmed_permission=True,
+                        mcp_invoked=True,
+                        burp_proxy=os.getenv("GOBLIN_PUBLIC_BURP_PROXY", "http://127.0.0.1:8080"),
+                        xssfinder_path=os.getenv("GOBLIN_PUBLIC_XSSFINDER_PATH") or None,
+                    )
+                )
+                return _tool_result({
+                    "experiment": result["experiment"],
+                    "attempt_id": result["attempt_id"],
+                    "run": ledger.candidates.get_tool_run(result["run_id"]),
+                    "candidate_handoff": result["candidate_handoff"],
+                    "handoff_error_type": result["handoff_error_type"],
+                })
             if name == "goblin_list_experiments" and set(args) <= {"candidate_id", "limit"}:
                 if setup is None:
                     raise ValueError("Saved setup is unavailable for experiment review")
@@ -231,17 +273,26 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
             if name == "goblin_get_experiment" and set(args) == {"experiment_id"}:
                 if setup is None:
                     raise ValueError("Saved setup is unavailable for experiment review")
-                return _tool_result({"experiment": PublicExperimentStore(setup.root).get(
-                    args["experiment_id"],
-                )})
+                ledger = PublicExperimentStore(setup.root)
+                experiment = ledger.get(args["experiment_id"])
+                run_id = experiment.get("result_run_id")
+                return _tool_result({
+                    "experiment": experiment,
+                    "run": ledger.candidates.get_tool_run(run_id) if run_id else None,
+                })
         except (KeyError, ValueError) as exc:
             if isinstance(exc, KeyError):
                 return _tool_result({"error": "Record not found"}, error=True)
             return _tool_result({"error": str(exc)}, error=True)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            return _tool_result({
+                "error": "Experiment execution failed; inspect the saved attempt and run audit",
+                "error_type": type(exc).__name__,
+            }, error=True)
         return _tool_result({"error": "Unknown tool or arguments"}, error=True)
 
     return Server(
-        "Goblin OS public edition", version="2.0.2", description=_INSTRUCTIONS,
+        "Goblin OS public edition", version="2.0.3", description=_INSTRUCTIONS,
         instructions=_INSTRUCTIONS, on_list_tools=list_tools, on_call_tool=call_tool,
     )
 
@@ -279,7 +330,11 @@ def build_http_app(
 ) -> Any:
     async def health(request: Request) -> JSONResponse:
         del request
-        return JSONResponse({"status": "ok", "target_execution_enabled": False})
+        return JSONResponse({
+            "status": "ok",
+            "target_execution_enabled": setup.is_configured() if setup is not None else False,
+            "execution_requires_owner_grant": True,
+        })
 
     server = build_server(store, setup)
     external_hosts, external_origins = _external_transport_allowlist(external_origin)
@@ -332,6 +387,12 @@ def main() -> int:
     review.add_argument("--id", required=True, help="Saved experiment ID")
     review.add_argument("--decision", required=True, choices=["approve", "reject"])
     review.add_argument("--confirm-owner-review", action="store_true")
+    review.add_argument("--allow-model-execution", action="store_true",
+                        help="Permit one MCP execution of this exact approved plan")
+    review.add_argument("--allow-archive-query", action="store_true",
+                        help="Consent to the approved archive agent's third-party query")
+    review.add_argument("--allow-provider-query", action="store_true",
+                        help="Consent to the approved provider agent's third-party query")
     revise = commands.add_parser(
         "revise-experiment-budget", help="Revise a saved plan's budget before any attempt",
     )
@@ -608,6 +669,9 @@ def main() -> int:
             elif args.command == "review-experiment":
                 result = ledger.review(
                     args.id, decision=args.decision, confirmed_owner=args.confirm_owner_review,
+                    allow_model_execution=args.allow_model_execution,
+                    allow_archive_query=args.allow_archive_query,
+                    allow_provider_query=args.allow_provider_query,
                 )
             elif args.command == "revise-experiment-budget":
                 result = ledger.revise_budget(

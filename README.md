@@ -21,11 +21,11 @@ lead, not vulnerability proof.
 
 ### Guided install and setup
 
-https://github.com/user-attachments/assets/2ee5fd2e-e4e8-4a40-a9ff-87c7651e3628
+https://github.com/user-attachments/assets/ed96cd98-7fbf-4f9c-80c2-f2c8bc7d0af9
 
 ### Hunt now → run audit → candidate
 
-https://github.com/user-attachments/assets/ed96cd98-7fbf-4f9c-80c2-f2c8bc7d0af9
+https://github.com/user-attachments/assets/2ee5fd2e-e4e8-4a40-a9ff-87c7651e3628
 
 ## What ships
 

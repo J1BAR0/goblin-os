@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "goblin-os-core"
+version = "2.0.0"
+description = "Local-first Goblin 2.0 public operator runtime for authorized hunting"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["httpx==0.28.1"]
+
+[project.optional-dependencies]
+server = ["mcp==2.2.0", "uvicorn[standard]==0.46.0"]
+browser = ["playwright==1.59.0"]
+
+[project.scripts]
+goblin-public = "goblin_core.public_mcp:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["goblin_core*"]

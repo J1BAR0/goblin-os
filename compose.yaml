@@ -1,0 +1,59 @@
+services:
+  mcp:
+    build: .
+    image: ${GOBLIN_PUBLIC_IMAGE:-goblin-os-core:local}
+    network_mode: host
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    environment:
+      GOBLIN_PUBLIC_MCP_ORIGIN: ${GOBLIN_PUBLIC_MCP_ORIGIN:-}
+    volumes:
+      - goblin_state:/state
+    command: ["serve", "--port", "${GOBLIN_PUBLIC_MCP_PORT:-8766}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; assert httpx.get('http://127.0.0.1:${GOBLIN_PUBLIC_MCP_PORT:-8766}/healthz', timeout=2).status_code == 200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+  panel:
+    profiles: [operator]
+    build: .
+    image: ${GOBLIN_PUBLIC_IMAGE:-goblin-os-core:local}
+    network_mode: host
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - goblin_state:/state
+    environment:
+      GOBLIN_PUBLIC_MCP_PORT: "${GOBLIN_PUBLIC_MCP_PORT:-8766}"
+      GOBLIN_PUBLIC_MCP_ORIGIN: ${GOBLIN_PUBLIC_MCP_ORIGIN:-}
+      GOBLIN_PUBLIC_PANEL_ORIGIN: ${GOBLIN_PUBLIC_PANEL_ORIGIN:-}
+    command: ["panel", "--port", "${GOBLIN_PUBLIC_PANEL_PORT:-8767}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; assert httpx.get('http://127.0.0.1:${GOBLIN_PUBLIC_PANEL_PORT:-8767}/healthz', timeout=2).status_code == 200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+  watch:
+    build: .
+    image: ${GOBLIN_PUBLIC_IMAGE:-goblin-os-core:local}
+    network_mode: host
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - goblin_state:/state
+    command: ["watch-loop"]
+    restart: unless-stopped
+volumes:
+  goblin_state:

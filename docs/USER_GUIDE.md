@@ -253,9 +253,10 @@ changes are review leads, not vulnerability proof.
 
 A list may contain up to 64 target URLs. When the per-cycle budget is smaller
 than the list, watch cycles rotate through targets using a durable cursor, even
-across restarts. One cycle makes at most `max_requests_per_cycle` requests, and a durable
-cycle lock enforces `interval_seconds` between starts, even across processes and
-restarts. It records only status or transport failure (`null`), then applies
+across restarts. One cycle makes at most `max_requests_per_cycle` requests.
+The durable cycle lock enforces `interval_seconds` between scheduled and CLI
+`watch-once` starts across processes and restarts. An explicit owner
+**Hunt now** click bypasses that wait for one cycle and resets the deadline. It records only status or transport failure (`null`), then applies
 the same persistent baseline/transition rules as `ingest`. A later scheduled
 request for a changed target records one follow-up artifact and validation round.
 A repeated known status stays open for review; a changed-again or unknown status
@@ -264,6 +265,23 @@ transition and uses no request beyond the scheduled cycle budget. Subsequent
 unchanged cycles are no-ops. It does not crawl, discover routes, run scanners,
 or produce vulnerability proof. Schedule later cycles only within your
 authorization; this command does not schedule itself.
+
+## Hunt now from the owner panel
+
+After saving setup, open **Operations** and click **Hunt now**. The owner-only
+POST starts one background watch cycle immediately, even when the scheduled
+interval has not elapsed. It still uses the exact saved roots, exclusions,
+rotation cursor, HEAD or explicitly enabled bounded GET mode, request cap,
+scope rechecks, and cross-process lock. The cycle resets the next scheduled
+deadline to its start time plus the configured interval. A second click while
+a manual cycle is running is rejected. Operations refreshes its persisted
+checkpoints, and Run audit marks the completed row **Owner launch**.
+
+The button launches a watch cycle, not every scanner or a model-approved
+proof chain. Candidate review and tactical adapters stay separate owner
+actions. An unavailable target produces an unknown-status audit entry rather
+than a fabricated finding. If setup is missing, the panel sends the owner
+to the setup wizard.
 
 ## Recurring bounded watch
 

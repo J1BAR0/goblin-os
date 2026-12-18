@@ -241,7 +241,7 @@ def build_server(store: CandidateStore, setup: PublicSetupStore | None = None) -
         return _tool_result({"error": "Unknown tool or arguments"}, error=True)
 
     return Server(
-        "Goblin OS public edition", version="2.0.1", description=_INSTRUCTIONS,
+        "Goblin OS public edition", version="2.0.2", description=_INSTRUCTIONS,
         instructions=_INSTRUCTIONS, on_list_tools=list_tools, on_call_tool=call_tool,
     )
 

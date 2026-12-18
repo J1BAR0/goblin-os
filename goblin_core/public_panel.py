@@ -7,13 +7,16 @@ import hmac
 from datetime import UTC, datetime
 from html import escape
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
+from threading import Lock
 import time
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from goblin_core.artifacts import write_private_json, write_private_text
@@ -29,6 +32,7 @@ from goblin_core.operator_auth import (
     verify_operator_password,
 )
 from goblin_core.public_setup import PublicSetupStore, _external_transport_allowlist, validate_setup
+from goblin_core.public_watch_runner import PublicWatchRunner
 from goblin_core.scope import canonical_endpoint, canonical_target_urls
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -36,6 +40,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 
+_LOGGER = logging.getLogger(__name__)
 _COOKIE = "goblin_panel"
 _SESSION_SECONDS = 8 * 60 * 60
 _HEADERS = {
@@ -181,6 +186,52 @@ button:hover{background:#e4ffbb;box-shadow:0 10px 24px rgba(149,225,117,.2)}
 .setup-form input[type=checkbox]{display:inline-block;width:auto;margin-right:10px;accent-color:var(--lime)}
 .setup-form .permission{display:flex;align-items:center;padding:17px;border:1px solid #3a5d48;border-radius:11px;background:#182a22}
 .setup-form small{display:block;color:#91ab9d;margin-top:7px;line-height:1.5}
+.wizard-intro{
+  max-width:950px;margin-bottom:19px;padding:26px 29px;border:1px solid #4b7456;border-radius:17px;
+  background:linear-gradient(130deg,#203f2e,#152b25 68%,#13211f);
+  box-shadow:inset 0 1px rgba(210,255,189,.12),0 15px 35px rgba(0,0,0,.16)
+}
+.wizard-intro h2{font-size:1.55rem;margin:8px 0;letter-spacing:-.04em}
+.wizard-intro p{margin:0;max-width:720px}
+.wizard-map{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-width:950px;margin-bottom:22px}
+.wizard-map span{
+  padding:12px;border:1px solid #385749;border-radius:8px;background:#14251f;
+  color:#aac9ae;font:700 .66rem ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase
+}
+.wizard-map b{color:var(--lime);margin-right:7px}
+.setup-form{max-width:950px}
+.wizard-section{
+  padding:24px 27px 28px;border:1px solid #345345;border-radius:15px;
+  background:linear-gradient(160deg,#172821,#101e1d)
+}
+.wizard-section-head{display:flex;align-items:flex-start;gap:15px;margin-bottom:20px}
+.wizard-number{
+  display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:10px;
+  border:1px solid #83cc88;background:#234632;color:#d7ffbd;
+  font:850 .8rem ui-monospace,monospace;box-shadow:0 0 18px rgba(122,211,132,.13)
+}
+.wizard-section h2{margin:0 0 3px;font-size:1.18rem}
+.wizard-section-head p{margin:0;color:#98b4a3;font-size:.8rem}
+.wizard-fields{display:grid;gap:18px}
+.wizard-fields.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.wizard-field{min-width:0}
+.wizard-submit{display:flex;justify-content:flex-end;margin-top:18px}
+.wizard-submit button{min-width:180px}
+@media(max-width:700px){.wizard-map{grid-template-columns:repeat(2,minmax(0,1fr))}.wizard-fields.two{grid-template-columns:1fr}.wizard-section{padding:22px 18px}.wizard-submit button{width:100%}}
+.hunt-control{
+  display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;
+  margin:20px 0;padding:22px 26px;border:1px solid #4e8060;border-radius:16px;
+  background:linear-gradient(115deg,#214532,#12261f 60%,#10241e);
+  box-shadow:inset 0 1px rgba(207,255,183,.12),0 16px 35px rgba(0,0,0,.2)
+}
+.hunt-control .section-index{color:#b6f190}
+.hunt-control h2{margin:7px 0 6px;font-size:1.35rem;letter-spacing:-.03em}
+.hunt-control p{margin:0;color:#b8d3bd;font-size:.86rem;line-height:1.5}
+.hunt-control form{margin:0}
+.hunt-control button{min-width:174px;padding:15px 21px;font-size:1rem;white-space:nowrap}
+.hunt-control button:disabled{opacity:.65;cursor:wait;box-shadow:none}
+.hunt-control .launch-note{margin-top:9px;color:#d6f5bb;font:700 .75rem ui-monospace,monospace}
+@media(max-width:700px){.hunt-control form,.hunt-control button{width:100%}}
 .arcade-card{
   position:relative;padding:27px 28px 25px;
   background:linear-gradient(145deg,#111e1a,#0d1715 62%,#101b18);
@@ -514,6 +565,30 @@ def _progress_scene(config: dict | None, latest: dict | None, *, fingerprint: st
     )
 
 
+def _hunt_control(config: dict | None, *, pending: bool, notice: str | None) -> str:
+    message = (
+        "Manual hunt requested. The saved run status appears below."
+        if notice == "started" else
+        "A manual hunt is already starting or running."
+        if notice == "busy" else ""
+    )
+    notice_html = f"<p class='launch-note' role='status'>{message}</p>" if message else ""
+    action = (
+        "<form method='post' action='/hunt-now'>"
+        f"<button type='submit'{' disabled' if pending else ''}>"
+        f"{'Hunt running' if pending else 'Hunt now'} &rarr;</button></form>"
+        if config else "<a class='badge' href='/setup'>Set up targets &rarr;</a>"
+    )
+    return (
+        "<section class='hunt-control' aria-label='Manual hunt control'>"
+        "<div><span class='section-index'>MANUAL CONTROL / BOUNDED RUN</span>"
+        "<h2>Start on your terms.</h2>"
+        "<p>Launch one scoped watch cycle now. The scheduled cadence resumes from this run. "
+        "Tool and proof steps remain owner reviewed.</p>"
+        f"{notice_html}</div>{action}</section>"
+    )
+
+
 def _tool_progress_scene(fingerprint: str | None, runs: list[dict]) -> str:
     """Add recorded tool checkpoints to the one Goblin scene."""
     latest: dict[str, dict] = {}
@@ -836,7 +911,15 @@ def _setup_form(values: dict[str, str], *, error: str | None = None) -> str:
             f"<textarea id='{name}' name='{name}' rows='4'>{value}</textarea>"
             if multiline else f"<input id='{name}' name='{name}' value='{value}'{required}>"
         )
-        return f"<div><label for='{name}'>{label}</label>{control}<small>{hint}</small></div>"
+        return f"<div class='wizard-field'><label for='{name}'>{label}</label>{control}<small>{hint}</small></div>"
+
+    def section(number: str, title: str, hint: str, body: str) -> str:
+        return (
+            "<section class='wizard-section'>"
+            f"<div class='wizard-section-head'><span class='wizard-number'>{number}</span>"
+            f"<div><h2>{title}</h2><p>{hint}</p></div></div>"
+            f"<div class='wizard-fields'>{body}</div></section>"
+        )
 
     options = "".join(
         f"<option value='{provider}'{' selected' if values.get('model_provider') == provider else ''}>{label}</option>"
@@ -847,31 +930,54 @@ def _setup_form(values: dict[str, str], *, error: str | None = None) -> str:
         )
     )
     message = f"<p class='danger' role='alert'>{escape(error)}</p>" if error else ""
-    legacy_note = (
-        f"<input type='hidden' name='authorization_reference' value='{escape(values['authorization_reference'], quote=True)}'>"
-        if values.get("authorization_reference") else ""
+    scope = (
+        field("targets", "Domains and IPs to watch",
+              "One exact domain or IP per line. Full HTTP(S) URLs may include a path or port. Up to 64 entries; /24 ranges are rejected.",
+              multiline=True)
+        + field("exclusions", "Excluded paths or small ranges",
+                "Optional. Exclusions must stay inside a saved target.", multiline=True)
+        + field("authorization_reference", "Permission note",
+                "Optional reference for your own records. Do not paste credentials.")
     )
-    return (
-        "<p>Enter the domains and IPs you have permission to test. This list is Goblin's "
-        "execution boundary; no program catalog or external scope feed is required. "
-        "Saving a revision waits for in-flight watch requests to finish.</p>"
-        f"{message}<form class='setup-form' method='post' action='/setup'>{legacy_note}"
-        + field("targets", "Domains and IPs to watch", "One domain or IP per line. Bare entries use HTTPS root; use a full HTTP(S) URL for a path or non-default port. Up to 64 entries. An explicit CIDR may cover at most 16 addresses.", multiline=True)
-        + field("exclusions", "Excluded paths or small ranges", "Optional; use a full HTTP(S) URL or explicit cidr:network syntax. Exclusions must stay inside a target.", multiline=True)
-        + field("interval_seconds", "Watch interval in seconds", "60 to 86400.")
-        + field("max_requests_per_cycle", "Maximum requests per cycle", "1 to 64; additional targets rotate into later cycles.")
-        + "<div><label for='watch_mode'>Watch mode</label><select id='watch_mode' name='watch_mode'>"
+    boundaries = (
+        "<div class='wizard-fields two'>"
+        + field("interval_seconds", "Watch interval in seconds", "60 to 86400; Hunt now can launch a cycle between scheduled runs.")
+        + field("max_requests_per_cycle", "Maximum requests per cycle", "1 to 64; extra targets rotate into later cycles.")
+        + "</div>"
+        + "<div class='wizard-field'><label for='watch_mode'>Watch mode</label><select id='watch_mode' name='watch_mode'>"
         + f"<option value='head'{' selected' if values.get('watch_mode', 'head') == 'head' else ''}>HEAD status and response metadata</option>"
         + f"<option value='content'{' selected' if values.get('watch_mode') == 'content' else ''}>GET complete content digest (64 KiB max)</option>"
-        + "</select><small>GET reads only the exact configured URL. Goblin stores a digest, never the body. Larger, compressed, or non-200 responses have no content digest.</small></div>"
-        + f"<div><label for='model_provider'>Model lane</label><select id='model_provider' name='model_provider'>{options}</select>"
-        "<small>An MCP-capable client can use a frontier or local model. The model host decides when to call Goblin tools.</small></div>"
+        + "</select><small>GET reads only the exact configured URL. Goblin stores a digest, never the body.</small></div>"
+    )
+    model = (
+        f"<div class='wizard-field'><label for='model_provider'>Model lane</label><select id='model_provider' name='model_provider'>{options}</select>"
+        "<small>Use a local Ollama model, a hosted adapter, or an MCP client. A model proposal never grants target execution.</small></div>"
         + field("model_base_url", "Model endpoint URL", "For Ollama or hosted mode only; hosted endpoints require HTTPS.")
+        + "<div class='wizard-fields two'>"
         + field("model_name", "Model name", "For Ollama or hosted mode only.")
-        + field("api_key_env", "Hosted API key environment variable", "For hosted mode only. Enter a variable name, never the key value.")
-        + "<label class='permission'><input type='checkbox' name='permission' value='yes' required>"
+        + field("api_key_env", "Hosted API key environment variable", "Variable name only; never enter the key value.")
+        + "</div>"
+    )
+    review = (
+        "<p>Review the exact targets and limits above before saving. Goblin rechecks this scope at each request boundary.</p>"
+        "<label class='permission'><input type='checkbox' name='permission' value='yes' required>"
         "I have permission to test these targets.</label>"
-        + "<button type='submit'>Save setup</button></form>"
+        "<div class='wizard-submit'><button type='submit'>Save setup &rarr;</button></div>"
+    )
+    return (
+        "<div class='wizard-intro'><span class='section-index'>FIRST RUN / OPERATOR AUTHORITY</span>"
+        "<h2>Give Goblin a boundary. Then let it hunt.</h2>"
+        "<p>Choose your exact targets, a request budget, and the model lane. "
+        "Setup stays local and every revision is saved for review.</p></div>"
+        "<div class='wizard-map' aria-label='Setup steps'>"
+        "<span><b>01</b> Scope</span><span><b>02</b> Limits</span>"
+        "<span><b>03</b> Model</span><span><b>04</b> Confirm</span></div>"
+        f"{message}<form class='setup-form' method='post' action='/setup'>"
+        + section("01", "Scope", "Exact roots and exclusions define where a watch may go.", scope)
+        + section("02", "Limits", "Every cycle stays inside its saved request cap.", boundaries)
+        + section("03", "Model", "Bring a local model or a compatible hosted client.", model)
+        + section("04", "Confirm", "No action runs before owner confirmation.", review)
+        + "</form>"
     )
 
 
@@ -891,6 +997,7 @@ def build_panel_app(
     reports = PublicFindingReport(root)
     terminal = PublicOperatorTerminal(root, transport=model_transport)
     mcp_key = McpCredentialStore(root / "auth")
+    hunt_launch_lock = Lock()
     port_text = os.environ.get("GOBLIN_PUBLIC_MCP_PORT", "8766")
     if not port_text.isdecimal() or not 1 <= int(port_text) <= 65535:
         raise ValueError("GOBLIN_PUBLIC_MCP_PORT must be a valid port")
@@ -1014,12 +1121,45 @@ def build_panel_app(
             "<a href='/terminal'>Open terminal →</a> · "
             "<a href='/audit'>Inspect run audit →</a></p>"
             f"<div class='grid metrics-grid'>{tiles}</div>"
+            f"{_hunt_control(config, pending=hunt_launch_lock.locked(), notice=request.query_params.get('hunt'))}"
             f"{_progress_scene(config, latest, fingerprint=record['fingerprint'] if record else None, runs=tool_runs)}"
             f"<section class='card'><h2>Latest watch cycle</h2>{cycle}</section>",
             active="/",
         )
         response.headers["Refresh"] = "15"
         return response
+
+    async def hunt_now(request: Request) -> Response:
+        if not authorized(request):
+            return RedirectResponse("/login", status_code=303)
+        if not _origin_ok(request, external_hosts=external_hosts, external_origins=external_origins):
+            return _html("<main><h1>Request denied</h1></main>", status=403)
+        if setup.load() is None:
+            return RedirectResponse("/setup", status_code=303)
+        if not hunt_launch_lock.acquire(blocking=False):
+            return RedirectResponse("/?hunt=busy", status_code=303, headers=_HEADERS)
+        try:
+            runner = PublicWatchRunner(root)
+        except (OSError, ValueError):
+            hunt_launch_lock.release()
+            return _layout(
+                "Hunt unavailable",
+                "<p class='danger'>Watch state could not be opened. Review the local service log.</p>",
+                active="/", status=409,
+            )
+
+        def launch() -> None:
+            try:
+                runner.run_once(owner_initiated=True)
+            except Exception:
+                _LOGGER.exception("Manual watch cycle failed")
+            finally:
+                hunt_launch_lock.release()
+
+        return RedirectResponse(
+            "/?hunt=started", status_code=303, headers=_HEADERS,
+            background=BackgroundTask(launch),
+        )
 
     async def targets(request: Request) -> Response:
         if not authorized(request):
@@ -1446,7 +1586,8 @@ def build_panel_app(
             return f'<p class="audit-empty">{escape(message)}</p>'
         watch_rows = "".join(
             f"<div class='row'><div><strong>Watch {escape(str(item['cycle_id']))}</strong>"
-            f"<div class='audit-meta'>{escape(timestamp(item['started_unix']))} · "
+            f"<div class='audit-meta'>{'Owner launch · ' if (item.get('summary') or {}).get('trigger') == 'owner_button' else ''}"
+            f"{escape(timestamp(item['started_unix']))} · "
             f"{escape(str((item['summary'] or {}).get('requests', 0)))} request(s) · "
             f"{escape(str((item['summary'] or {}).get('unknown_status', 0)))} unknown status · "
             f"{escape(str(item.get('error_type') or 'no process error'))}</div></div>"
@@ -1615,6 +1756,7 @@ def build_panel_app(
         Route("/login", login, methods=["GET", "POST"]),
         Route("/logout", logout, methods=["POST"]),
         Route("/", operations),
+        Route("/hunt-now", hunt_now, methods=["POST"]),
         Route("/terminal", terminal_route, methods=["GET", "POST"]),
         Route("/audit", run_audit),
         Route("/targets", targets),

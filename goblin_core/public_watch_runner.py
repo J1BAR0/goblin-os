@@ -95,12 +95,13 @@ class PublicWatchRunner:
 
     def _reserve_cycle(
         self, interval: int, *, setup_fingerprint: str, next_target_index: int,
+        owner_initiated: bool = False,
     ) -> float:
         prior = self._cycle_state()
         now = self.clock()
         if type(now) not in {int, float} or not math.isfinite(now) or now < 0:
             raise ValueError("Watch clock is invalid")
-        if prior is not None and now < prior["next_allowed_unix"]:
+        if not owner_initiated and prior is not None and now < prior["next_allowed_unix"]:
             raise ValueError("Watch cadence has not elapsed")
         write_private_json(self.cycle_path, {
             "schema_version": 1, "started_unix": now, "next_allowed_unix": now + interval,
@@ -108,7 +109,7 @@ class PublicWatchRunner:
         })
         return now
 
-    def run_once(self) -> dict[str, Any]:
+    def run_once(self, *, owner_initiated: bool = False) -> dict[str, Any]:
         with self._cycle_lock():
             record = self.setup.load()
             if record is None:
@@ -134,6 +135,7 @@ class PublicWatchRunner:
                 record["configuration"]["interval_seconds"],
                 setup_fingerprint=fingerprint,
                 next_target_index=(cursor + selected_count) % len(targets),
+                owner_initiated=owner_initiated,
             )
             summary: dict[str, Any] = {
                 "target_count": len(targets), "targets_selected": len(selected),
@@ -141,6 +143,8 @@ class PublicWatchRunner:
                 "unknown_status": 0, "candidates": [], "validated": [],
                 "metadata_pending": 0, "content_pending": 0,
             }
+            if owner_initiated:
+                summary["trigger"] = "owner_button"
             cycle_id = "cycle-" + secrets.token_hex(16)
             self.candidates.begin_watch_cycle(
                 cycle_id, setup_fingerprint=fingerprint, started_unix=started,

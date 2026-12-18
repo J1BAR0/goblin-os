@@ -42,6 +42,32 @@ jumps over it. Animation follows saved watch or tool checkpoints and has a
 reduced-motion mode. The Run audit records requests and failures; Operations
 shows an idle state when no tool ran.
 
+## Model-facing MCP calls
+
+Goblin exposes a bearer-protected, model-neutral MCP review surface. An
+MCP-capable host can give a local or hosted model these eight calls. The
+owner terminal can also answer through Ollama or a hosted model without
+an MCP host; Ollama alone is not an MCP client. See the
+[MCP connection guide](docs/USER_GUIDE.md#local-mcp-connection).
+
+| MCP call | Access | What it returns or records |
+| --- | --- | --- |
+| `goblin_status` | Read | Setup state, latest watch and tool summaries, and available MCP calls. |
+| `goblin_list_candidates` | Read | A compact queue with candidate IDs, states, proof stages, and next actions. |
+| `goblin_get_candidate` | Read | One candidate's saved trigger, evidence lineage, validation rounds, and notes. |
+| `goblin_list_tool_agents` | Read | The public tool manifest, including adapter availability and execution mode. |
+| `goblin_validate_experiment` | Validate | Checks a candidate-linked plan against the current saved scope, adapter contract, and budgets; sends no target request. |
+| `goblin_propose_experiment` | Local write | Saves a validated hypothesis as a review record; sends no target request. |
+| `goblin_list_experiments` | Read | Saved proposals and their owner review or attempt status. |
+| `goblin_get_experiment` | Read | One persisted plan, review state, and any linked result. |
+
+A model can call `goblin_status`, inspect a candidate, inspect the tool
+manifest, validate one plan, and save it for review. A proposal names the
+candidate, agent, hypothesis, expected artifact, exact targets, time and
+request budgets, and expand/stop conditions. The owner then decides whether
+to run a separate scoped adapter through the panel or CLI. **The 18 tool
+lanes are execution contracts, not 18 MCP execute calls.**
+
 ## Start on Windows with WSL
 
 Use a Linux distribution in WSL with Python 3.11 or newer. Run these commands
@@ -90,6 +116,34 @@ resets the next scheduled deadline. Baseline, browser, scanner, and proof
 steps remain separate owner-reviewed actions. The default watch sends HEAD
 and follows no redirects; content watching requires explicit bounded GET
 opt-in. State stays in local SQLite databases and owner-only files.
+
+## Secure by construction
+
+[ARTEX's published design](https://github.com/BaaRai/ARTEX#readme)
+uses an autonomous planner and workers that run real tools in a continuing
+loop. It also documents scope rules, approvals, and budgets. Goblin makes a
+different authority choice: its model-facing MCP endpoint has no tool
+execution or approval method. Model output can create a bounded proposal;
+a separate owner action is required before target traffic from a tactical
+adapter. This boundary is enforced by the interface, not by asking the
+model to remember a rule.
+
+- **Local authority.** The owner panel uses a password; MCP uses a separate,
+  revocable bearer key. Both listen on loopback by default. Tailscale Serve
+  can provide private HTTPS without exposing the panel to the public internet.
+- **Bounded traffic.** Saved exact domains or IPs, exclusions, request caps,
+  and adapter limits govern each run. The default watch uses HEAD and does
+  not follow redirects. Tactical adapters recheck scope before execution.
+- **Reviewable evidence.** SQLite and owner-only files retain candidates,
+  proposals, attempts, audit failures, and artifact lineage. A scanner result
+  becomes a finding only after proof and owner review.
+- **Model choice.** Local Ollama keeps model context on the operator's
+  machine. A hosted model is optional and receives the context sent to that
+  provider; the model choice does not change target authority.
+
+These controls narrow what a mistaken or compromised model-facing client
+can initiate. Operators still need target permission and must review plans
+and proof.
 
 ## Evidence from a real training application
 

@@ -46,8 +46,8 @@ _SESSION_SECONDS = 8 * 60 * 60
 _HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-        "base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
+        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
@@ -404,21 +404,25 @@ button:hover{background:#e4ffbb;box-shadow:0 10px 24px rgba(149,225,117,.2)}
 .terminal-dot{width:8px;height:8px;border-radius:50%;background:#8bd67d;box-shadow:0 0 9px #8bd67d}
 .terminal-dot:nth-child(2){background:#e9bf7b;box-shadow:none}
 .terminal-dot:nth-child(3){background:#6ca89b;box-shadow:none;margin-right:9px}
-.terminal-screen{padding:21px;min-height:220px;max-height:650px;overflow:auto}
-.terminal-exchange{padding:0 0 19px;margin:0 0 19px;border-bottom:1px solid #203f30}
+.terminal-screen{height:min(52vh,480px);min-height:320px;padding:22px;overflow-y:auto;overscroll-behavior:contain;scrollbar-color:#4c9d69 #0a1a12}
+.terminal-exchange{padding:0 0 18px;margin:0 0 18px;border-bottom:1px solid #203f30}
 .terminal-exchange:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
 .terminal-prompt{color:#a4e792;font:750 .75rem ui-monospace,monospace;letter-spacing:.04em}
-.terminal-question{color:#f2ffe7;margin:7px 0 12px;font-weight:700;white-space:pre-wrap}
+.terminal-question{color:#f2ffe7;margin:7px 0 12px;font:700 .88rem/1.5 ui-monospace,monospace;white-space:pre-wrap}
 .terminal-answer{color:#c2d7c8;font:500 .88rem/1.65 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
-.terminal-compose{margin-top:18px}
-.terminal-compose textarea{min-height:108px}
+.terminal-compose{margin:0;padding:18px;border-top:1px solid #28513c;background:#0d1c15}
+.terminal-compose textarea{min-height:88px;background:#07110e;color:#e9ffe6;font:500 .9rem/1.5 ui-monospace,monospace}
 .terminal-actions{display:flex;flex-wrap:wrap;gap:10px}
 .terminal-actions button:nth-child(2){background:#1b3228;color:#d8f5d1;border-color:#4a815e;box-shadow:none}
+.terminal-actions button:disabled{opacity:.42;cursor:not-allowed;box-shadow:none}
+.terminal-plan-drawer{margin-top:18px}
+.terminal-plan-drawer summary{cursor:pointer;color:#d8f5d1;font-weight:800}
+.terminal-plan-drawer[open] summary{margin-bottom:14px}
 .audit-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
 .audit-meta{font:600 .73rem ui-monospace,monospace;color:#9db9a6;overflow-wrap:anywhere}
 .audit-empty{border:1px dashed #42654b;border-radius:10px;padding:16px;color:#aac4ae}
 @media(max-width:700px){.audit-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:420px){.audit-metrics{grid-template-columns:minmax(0,1fr)}.terminal-screen{padding:15px}}
+@media(max-width:420px){.audit-metrics{grid-template-columns:minmax(0,1fr)}.terminal-screen{height:390px;min-height:280px;padding:15px}.terminal-compose{padding:14px}}
 @media(prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   *,*:before,*:after{animation:none!important;transition:none!important}
@@ -1452,7 +1456,10 @@ def build_panel_app(
             active="/candidates",
         )
 
-    def terminal_page(*, selected: str = "", error: str | None = None, question: str = "") -> HTMLResponse:
+    def terminal_page(
+        *, selected: str = "", selected_experiment: str = "",
+        error: str | None = None, question: str = "",
+    ) -> HTMLResponse:
         record = setup.load()
         model = record["configuration"]["model"] if record else {"provider": "unconfigured"}
         model_name = model.get("model_name") or model["provider"]
@@ -1463,7 +1470,7 @@ def build_panel_app(
             f"{escape(str(item['title'])[:90])}</option>"
             for item in recent
         )
-        entries = terminal.history(limit=10, all_contexts=True)
+        entries = list(reversed(terminal.history(limit=24, all_contexts=True)))
         transcript = "".join(
             "<div class='terminal-exchange'>"
             f"<div class='terminal-prompt'>owner@{escape(str(item['candidate_id'] or 'runtime'))}"
@@ -1476,9 +1483,20 @@ def build_panel_app(
             "<div class='terminal-prompt'>goblin@runtime</div>"
             "<pre class='terminal-answer'>No model exchange is recorded yet. "
             "Select a saved candidate to attach its compact evidence, or ask about the latest watch. "
-            "A next hypothesis is saved for owner review; this terminal never executes a target.</pre>"
+            "The local model can call one approved experiment through MCP after owner review.</pre>"
         )
-        plans = experiments.list(limit=8)
+        all_plans = experiments.list(limit=50)
+        plans = all_plans[:8]
+        approved_choices = "".join(
+            f"<option value='{escape(str(item['experiment_id']), quote=True)}'"
+            f"{' selected' if item['experiment_id'] == selected_experiment else ''}>"
+            f"{escape(str(item['plan']['experiment']['agent']))} · "
+            f"{escape(str(item['candidate_id']))} · "
+            f"{escape(str(item['experiment_id'])[-8:])}</option>"
+            for item in all_plans
+            if item['status'] == 'APPROVED' and item['model_execution_allowed']
+            and item.get('attempt') is None
+        )
         plan_rows = "".join(
             f"<div class='row'><div><a href='/candidates/{quote(str(item['candidate_id']))}'>"
             f"{escape(str(item['plan']['experiment']['agent']))}</a>"
@@ -1501,13 +1519,14 @@ def build_panel_app(
             "Operator terminal",
             "<p class='lede'>Ask Goblin about saved work and request the next bounded hypothesis. "
             "The model reads compact evidence and prior experiment outcomes. "
-            "Owner approval and tool dispatch happen separately.</p>"
+            "After you approve an exact plan, it can call that plan through MCP.</p>"
             f"<section class='card'><p>{model_note}</p>{warning}"
             "<div class='terminal-surface'><div class='terminal-bar'>"
             "<span class='terminal-dot'></span><span class='terminal-dot'></span>"
             "<span class='terminal-dot'></span><strong>goblin@runtime / model session</strong>"
-            "</div><div class='terminal-screen' aria-label='Model transcript'>"
-            f"{transcript}</div></div>"
+            "</div><div id='terminal-screen' class='terminal-screen' role='log' "
+            "aria-label='Model transcript' aria-live='off'>"
+            f"{transcript}</div>"
             "<form class='setup-form terminal-compose' method='post' action='/terminal'>"
             "<div><label for='terminal-candidate'>Candidate context</label>"
             f"<select id='terminal-candidate' name='candidate_id'><option value=''>"
@@ -1516,13 +1535,18 @@ def build_panel_app(
             "<div><label for='terminal-question'>Ask Goblin</label>"
             f"<textarea id='terminal-question' name='question' maxlength='1000'"
             f" placeholder='What changed in the last watch?'>{escape(question)}</textarea></div>"
+            "<div><label for='terminal-experiment'>Owner-approved MCP step</label>"
+            f"<select id='terminal-experiment' name='experiment_id'><option value=''>"
+            f"Select an approved plan</option>{approved_choices}</select>"
+            "<small>The model may call only this exact plan. Its result appears in Run audit.</small></div>"
             "<div class='terminal-actions'><button type='submit' name='mode' value='ask'>"
             "Ask model</button><button type='submit' name='mode' value='suggest'>"
-            "Suggest next hypothesis</button></div></form></section>"
-            f"<section class='card'><h2>Recent hypotheses</h2>"
+            "Suggest next hypothesis</button><button type='submit' name='mode' value='execute'"
+            f"{' disabled' if not approved_choices else ''}>Continue approved step</button>"
+            "</div></form></div></section>"
+            "<details class='card terminal-plan-drawer'><summary>Saved plans and review</summary>"
             f"{plan_rows or '<p>No model or MCP experiment proposal has been saved.</p>'}"
-            "<p class='muted'>Proposed is not executed. Review and dispatch exact plans from the "
-            "owner CLI; the run audit records each result.</p></section>",
+            "</details><script src='/terminal.js' defer></script>",
             active="/terminal", status=400 if error else 200,
         )
 
@@ -1531,7 +1555,10 @@ def build_panel_app(
             return RedirectResponse("/login", status_code=303)
         selected = request.query_params.get("candidate", "")
         if request.method == "GET":
-            return terminal_page(selected=selected)
+            return terminal_page(
+                selected=selected,
+                selected_experiment=request.query_params.get("experiment", ""),
+            )
         if not _origin_ok(request, external_hosts=external_hosts, external_origins=external_origins):
             return _html("<main><h1>Request denied</h1></main>", status=403)
         values = await _form(request, max_bytes=4096)
@@ -1546,8 +1573,13 @@ def build_panel_app(
                 if not selected:
                     raise ValueError("Select a saved candidate before requesting a hypothesis")
                 await run_in_threadpool(PublicModelPlanner(root, transport=model_transport).suggest, selected)
+            elif values.get("mode") == "execute":
+                await run_in_threadpool(
+                    terminal.execute_approved_model, selected,
+                    values.get("experiment_id", ""), question=question,
+                )
             else:
-                raise ValueError("Choose Ask model or Suggest next hypothesis")
+                raise ValueError("Choose Ask model, Suggest next hypothesis, or Continue approved step")
         except (httpx.HTTPError, ModelRouterError):
             return terminal_page(
                 selected=selected, question=question,
@@ -1558,6 +1590,15 @@ def build_panel_app(
         return RedirectResponse(
             f"/terminal?candidate={quote(selected)}" if selected else "/terminal",
             status_code=303, headers=_HEADERS,
+        )
+
+    async def terminal_script(request: Request) -> Response:
+        if not authorized(request):
+            return Response(status_code=403, headers=_HEADERS)
+        return Response(
+            "(()=>{const log=document.getElementById('terminal-screen');"
+            "if(log)log.scrollTop=log.scrollHeight})()",
+            media_type="application/javascript", headers=_HEADERS,
         )
 
     async def experiment_detail(request: Request) -> Response:
@@ -1641,7 +1682,9 @@ def build_panel_app(
         )
         approval = (
             "<p>MCP execution granted for this plan. The model can call "
-            "<code>goblin_execute_experiment</code> with the experiment ID.</p>"
+            "<code>goblin_execute_experiment</code> with the experiment ID. "
+            f"<a href='/terminal?candidate={quote(item['candidate_id'])}"
+            f"&amp;experiment={quote(experiment_id)}'>Continue in operator terminal →</a></p>"
             if item["model_execution_allowed"] and item["status"] == "APPROVED"
             else "<p>MCP execution was not granted. The owner CLI can run an approved plan.</p>"
             if item["status"] == "APPROVED" else ""
@@ -1873,6 +1916,7 @@ def build_panel_app(
         Route("/", operations),
         Route("/hunt-now", hunt_now, methods=["POST"]),
         Route("/terminal", terminal_route, methods=["GET", "POST"]),
+        Route("/terminal.js", terminal_script),
         Route("/audit", run_audit),
         Route("/experiments/{experiment_id}", experiment_detail, methods=["GET", "POST"]),
         Route("/targets", targets),

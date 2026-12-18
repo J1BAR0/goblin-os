@@ -33,7 +33,7 @@ https://github.com/user-attachments/assets/2ee5fd2e-e4e8-4a40-a9ff-87c7651e3628
 | --- | --- |
 | Scope and setup | Exact domains or IPs, exclusions, a request cap, a graphical wizard, and revisioned authority. No /24 sweep. |
 | Hunt now and scheduled watch | One bounded cycle on demand or at the configured cadence. Both use the saved scope, durable lock, rotation cursor, and SQLite audit. |
-| Model and MCP | Freeform owner terminal with local Ollama or compatible hosted adapter. MCP clients can propose and execute bounded experiments after the owner grants each saved plan. |
+| Model and MCP | A local Ollama or compatible hosted model can answer in the contained owner terminal, propose a bounded plan, and make a native tool call through local Goblin MCP after the owner grants that exact plan. External MCP clients use the same nine calls. |
 | Evidence | Candidates, artifact lineage, tool runs, experiment attempts, Burp replay status, and owner-reviewed Markdown reports. |
 | Tools | 18 registered lanes including RustScan, ffuf, Nuclei, Burp, Dalfox, XSSFinder, Ghauri, and Interactsh. Optional binaries install separately under their own licenses. |
 
@@ -46,8 +46,10 @@ shows an idle state when no tool ran.
 
 Goblin exposes a bearer-protected, model-neutral MCP operator surface. An
 MCP-capable host can give a local or hosted model these nine calls. The
-owner terminal can also answer through Ollama or a hosted model without
-an MCP host; Ollama alone is not an MCP client. See the
+owner terminal can also answer and propose through Ollama or a hosted model.
+After owner approval, it forwards one native model tool call to the local
+MCP service with the same bearer key and exact experiment ID. Start both
+panel and serve. Ollama alone is not an MCP client. See the
 [MCP connection guide](docs/USER_GUIDE.md#local-mcp-connection).
 
 | MCP call | Access | What it returns or records |
@@ -69,9 +71,9 @@ request budgets, and expand/stop conditions. The owner opens the plan from
 **Run audit** or the candidate view and checks **Let the model execute this exact
 plan once through MCP**. The CLI provides the same grant:
 `goblin-public review-experiment --id exp-... --decision approve --confirm-owner-review --allow-model-execution`.
-The model can then call `goblin_execute_experiment` with only that
-experiment ID. Scope, budgets, prerequisites, and a durable one-attempt lease
-are checked again; execution and result write-back use the same adapter path as
+An external MCP host or the built-in local-model terminal can then call
+`goblin_execute_experiment` with only that experiment ID. Scope, budgets, prerequisites, and a durable
+one-attempt lease are checked again; execution and result write-back use the same adapter path as
 the owner CLI. Archive and provider agents need extra owner consent at approval.
 **The 18 tool lanes share one MCP execution call, not 18 separate execute calls.**
 VulnX uses one structured CVE ID and separate owner consent for its provider query.

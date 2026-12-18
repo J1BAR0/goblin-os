@@ -2,6 +2,21 @@
 
 Goblin 2.0.1 passed bounded, local acceptance across four findings against [OWASP Juice Shop](https://owasp.org/projects/juice-shop), an intentionally vulnerable training app. The tested v20.5.0 Node 22 build came from the [official release](https://github.com/juice-shop/juice-shop/releases/tag/v20.5.0) and listened only on `127.0.0.1:3007`. This fixture was separate from the Windows laptop's public panel and the private Goblin runtime.
 
+## Built-in local-model terminal gate (2.0.4 synthetic acceptance)
+
+The configured Qwen 2.5:7b model made a native
+goblin_execute_experiment tool call with the exact saved ID against a
+disposable owned loopback fixture. The terminal sent it through the
+bearer-protected local MCP HTTP service after an explicit owner model grant.
+The run completed with two bounded GETs, a saved result, and initiator=MCP.
+The fixture and state were discarded after verification.
+
+A separate deterministic test checks denial before owner grant with zero
+requests, repeat denial without a third request, rejection of modified IDs
+and multiple tool calls, and transcript placement inside a scrolling
+same-origin terminal viewport. This is synthetic capability acceptance; it
+does not claim a new Juice Shop finding.
+
 ## Model execution gate (2.0.3 synthetic acceptance)
 
 A local MCP 2.2 host used the bearer-protected HTTP endpoint to propose a

@@ -128,6 +128,57 @@ class ModelRouter:
 
         raise ModelRouterError(f"Unsupported model provider: {self.provider}")
 
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        *,
+        request_timeout_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        """Return a native model tool decision without running any tool."""
+        if not tools:
+            raise ValueError("Offer at least one bounded tool")
+        if self.provider in {"external_mcp", "disabled"}:
+            raise ModelRouterError("Select a local or hosted model for tool decisions")
+        body: dict[str, Any] = {
+            "model": self._model_for_profile("tactical"),
+            "messages": messages,
+            "tools": tools,
+            "stream": False,
+        }
+        if self.provider == "ollama_native":
+            body.update({
+                "think": False, "keep_alive": self.keep_alive,
+                "options": {"num_ctx": self.num_ctx},
+            })
+            payload = self._request(
+                "POST", "/api/chat", body, timeout_seconds=request_timeout_seconds,
+            )
+            message = payload.get("message") if isinstance(payload, dict) else None
+        elif self.provider in {"ollama_openai_compat", "openai_compat"}:
+            body.pop("stream")
+            body["tool_choice"] = "auto"
+            payload = self._request(
+                "POST", self._chat_completions_path(), body,
+                timeout_seconds=request_timeout_seconds,
+            )
+            try:
+                message = payload["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise ModelRouterError("Model response omitted the tool decision") from exc
+        else:
+            raise ModelRouterError(f"Unsupported model provider: {self.provider}")
+        if not isinstance(message, dict):
+            raise ModelRouterError("Model response omitted the tool decision")
+        calls = message.get("tool_calls") or []
+        if not isinstance(calls, list):
+            raise ModelRouterError("Model tool calls must be a list")
+        return {
+            "content": message.get("content"),
+            "tool_calls": calls,
+            "raw": payload,
+        }
+
     def generate_json(
         self,
         messages: list[dict[str, str]],

@@ -3,7 +3,8 @@
 Goblin is one operator workspace for a local model, bounded Linux tools,
 and evidence you can replay. On a Windows workstation, the owner uses the
 browser while WSL runs the Python core and tool adapters. Tailscale Serve can
-provide private HTTPS; a local Ollama model can answer freeform questions in
+provide private HTTPS; a local Ollama model can answer freeform questions,
+propose one bounded plan, and call an owner-approved experiment through MCP in
 the terminal. The model-neutral MCP endpoint keeps other clients on the same
 candidate and experiment ledger. Targets and limits come only from the owner.
 This standalone MIT export contains no private application data or credentials.
@@ -73,7 +74,9 @@ key if none exists and prints its file path and local MCP URL; repeating the
 wizard preserves an existing client key. A rejected or invalid setup saves
 neither configuration nor a key. The wizard asks for a hosted provider's
 environment variable name, never its key value. A local Ollama model can be
-chosen here, while an MCP-capable host still owns the MCP tool connection.
+chosen here. The built-in terminal can call the local Goblin MCP service after
+owner review; an external MCP-capable host can use the same
+bearer-protected service.
 
 For Linux Compose, run `docker compose run --rm --no-deps -it mcp wizard`
 after `docker compose build`, then `docker compose up -d`. This terminal
@@ -110,12 +113,19 @@ timelines verify saved events and artifact digests before showing metadata.
 
 In Operator terminal, select a saved candidate or the runtime overview and
 ask a freeform question. The configured local Ollama or hosted model returns
-a real answer in the owner-only, bounded local transcript. The terminal is
+a real answer in one scrolling owner-only terminal viewport. The terminal is
 a conversation surface, not a fixed command parser. The model receives compact saved context,
 not raw response bodies. Suggest next hypothesis asks the same configured
 model for one scoped plan. The plan enters the existing PROPOSED ledger. The
-owner must review and dispatch it separately; neither chat nor suggestion
-sends target requests. After a plan is recorded or rejected, another
+owner must review its exact target, tool, and budgets and grant model MCP
+execution. Neither chat nor suggestion sends target requests. Select that
+approved plan in the terminal and choose Continue approved step. The model
+may issue one native goblin_execute_experiment tool call with only that saved
+ID through local MCP; the ledger rechecks scope and writes the attempt and
+run audit. If the model declines or changes the arguments, no target request
+is sent. Keep the local MCP service running alongside the panel. The
+transcript stays inside a fixed scrolling viewport, with saved plans in a
+collapsed review drawer. After a plan is recorded or rejected, another
 suggestion sees the prior status and bounded result signal. Unresolved plans
 block another suggestion. With external_mcp, use an MCP-capable client to
 call Goblin's proposal tools; the built-in terminal needs a local or hosted
@@ -966,8 +976,9 @@ The tested Windows path uses Windows for the owner browser and Tailscale
 Serve, with Goblin's Python core and tools inside WSL. It needs Python 3.11 or
 newer in the Linux distribution; Docker Desktop is not required. A configured
 Ollama model, such as Qwen 2.5, can run locally or on a trusted tailnet node.
-The model answers questions and proposes bounded plans; it does not issue
-target requests from the terminal. A
+The model answers questions and proposes bounded plans. After an exact
+owner grant, its terminal tool call can issue the approved bounded requests
+through the local Goblin MCP service. A
 [Mullvad exit node](https://tailscale.com/docs/features/exit-nodes/mullvad-exit-nodes)
 is an optional Tailscale add-on for egress and is configured outside Goblin.
 It does not replace target permission or the per-cycle request budget. On the tested Windows laptop,

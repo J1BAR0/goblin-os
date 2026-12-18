@@ -748,8 +748,10 @@ client is distinct from Goblin's operator password and any model-provider key.
 
 The MCP endpoint exposes eight tools. Seven read saved state or validate a
 hypothesis; `goblin_propose_experiment` writes a bounded local review record.
-`goblin_validate_experiment` accepts a candidate ID, one of the 17 shared
-tool-agent names, a hypothesis, expected artifact, exact saved target URLs,
+`goblin_list_tool_agents` describes 18 registered tool lanes, including
+lanes reserved for direct owner CLI use. Those lanes are not 18 model-executable
+MCP calls. `goblin_validate_experiment` accepts a candidate ID, a registered
+tool-agent name, a hypothesis, expected artifact, exact saved target URLs,
 time/request budgets, and explicit expand/stop conditions. It checks the
 current saved target revision and candidate boundary and returns a stable
 fingerprint and honest adapter availability without saving or executing.
